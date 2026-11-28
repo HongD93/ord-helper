@@ -185,13 +185,15 @@
 
     // 단계별 추천(2026-11-29): 앞으로 나올 패를 알 수 없으므로 덱 전체를 정하지 않고 지금 할 한 단계만 고른다.
     // - 주딜(주딜 조건을 채우는 상위 유닛)이 없으면 지금 패에서 가장 빨리 만드는 주딜 후보만 고른다(역할 유닛은 고르지 않는다).
-    // - 주딜이 있으면(여러 기여도 된다) 지금 보유 유닛을 기준과 비교해 가장 부족한 역할 하나를 고르고,
+    // - 주딜이 있으면(여러 기여도 된다) 지금 보유 유닛을 기준과 비교해 부족한 역할 하나를 고르고(딜 외 역할을 먼저, 물딜은 방깎·스턴, 마딜은 스턴·이감, 보잡은 그 뒤),
     //   그 역할을 의미 있게 줄이는 유닛 중 남은 조합 비용이 가장 낮은 유닛을 고른다. 라인딜이 가장 부족하면 같은 방향의 다른 주딜급 딜러도 후보다.
     // candidates: [{rawcode,cost}] (cost는 지금 패 기준 남은 조합 비용, 호출 쪽 계산). 이미 가진 유닛은 counts에 있다.
     const roleOrder=["bossKiller","line","stun","slow","armor","boss","enraged"];
     function nextStep(options){
       const counts=countsOf(options?.counts),candidates=(options?.candidates||[]).filter(row=>typeof row?.rawcode==="string"&&finite(row.cost)&&row.cost>=0&&units[row.rawcode]);
       const upperLimit=Number.isSafeInteger(options?.upperLimit)?options.upperLimit:Infinity,poolSize=Number.isSafeInteger(options?.poolSize)&&options.poolSize>0?options.poolSize:3;
+      // 주딜 후보 수(고를 수 있는 주딜 덱)는 역할 후보 묶음 크기와 따로 둔다.
+      const mainCount=Number.isSafeInteger(options?.mainCount)&&options.mainCount>0?options.mainCount:3;
       // 유닛 하나는 덱 자리(인구)를 차지하므로 비용에 자리 비용을 더하고, 그 역할을 조금만 줄이는 유닛은 고르지 않는다.
       const slotCost=finite(options?.slotCost)&&options.slotCost>=0?options.slotCost:8,minimumGain=finite(options?.minimumGain)&&options.minimumGain>=0?options.minimumGain:.05;
       const upperCount=deck=>Array.from(deck).filter(([code])=>upperTiers.has(tierOf(code))).reduce((sum,[,count])=>sum+count,0);
@@ -202,16 +204,22 @@
       const elder=options?.elder,mains=Array.from(counts.keys()).filter(mainEligible).sort((a,b)=>soloLine(a)-soloLine(b));
       if(!mains.length){
         const ranked=candidates.filter(row=>mainEligible(row.rawcode)&&allowed(row)).sort((a,b)=>a.cost-b.cost||soloLine(a.rawcode)-soloLine(b.rawcode));
-        return {phase:"main",mains:[],role:null,pick:null,pool:[],mainCandidates:ranked.slice(0,poolSize).map(row=>({rawcode:row.rawcode,cost:row.cost}))};
+        return {phase:"main",mains:[],role:null,pick:null,pool:[],mainCandidates:ranked.slice(0,mainCount).map(row=>({rawcode:row.rawcode,cost:row.cost}))};
       }
       // 방향(물딜·마딜 기준)은 가진 주딜들의 라인 처리 속도로 정한다.
       const settings={elder,main:mains[0],direction:directionOf(new Map(mains.map(code=>[code,counts.get(code)])))};
       const current=assess(counts,settings),trials=new Map();
       const trial=code=>{if(!trials.has(code)){const deck=new Map(counts);deck.set(code,1);trials.set(code,assess(deck,settings));}return trials.get(code);};
-      const roles=Object.keys(current.gaps).filter(key=>current.gaps[key]>1e-9).sort((a,b)=>current.gaps[b]-current.gaps[a]||roleOrder.indexOf(a)-roleOrder.indexOf(b));
+      // 주딜이 있으면 50라운드 안팎까지는 버티므로 딜 외 역할(보잡·스턴·이감·방깎)의 부족분을 먼저 채우고, 라인·보스·광폭화 딜은 그 뒤에 본다(사용자 지정).
+      const damageRoles=new Set(["line","boss","enraged"]);
+      // 딜 외 역할 안에서도 물딜은 방깎·스턴, 마딜은 스턴·이감을 먼저 채운다. 보잡 부족분은 보잡 유닛 유무(0 또는 1)라 다른 역할보다 늘 크게 잡히고
+      // 주딜도 보스를 어느 정도 잡으므로 이감 뒤로 미룬다(사용자 지정). 같은 단계 안에서는 더 부족한 역할부터 본다.
+      const supportStage=current.direction==="physical"?{armor:0,stun:0,slow:1,bossKiller:2}:{stun:0,slow:0,armor:0,bossKiller:2};
+      const stage=key=>damageRoles.has(key)?3:supportStage[key]??2;
+      const roles=Object.keys(current.gaps).filter(key=>current.gaps[key]>1e-9).sort((a,b)=>stage(a)-stage(b)||current.gaps[b]-current.gaps[a]||roleOrder.indexOf(a)-roleOrder.indexOf(b));
       const usable=candidates.filter(allowed);
       // 딜 역할(라인·보스·광폭화)은 덱 방향과 같은 딜러만 후보로 둔다(물딜 덱의 방깎은 마딜에 의미가 없다). 이감·스턴·방깎·보잡 역할은 방향을 가리지 않는다.
-      const damageRoles=new Set(["line","boss","enraged"]),sameDirection=row=>!units[row.rawcode]?.direction||units[row.rawcode].direction===current.direction;
+      const sameDirection=row=>!units[row.rawcode]?.direction||units[row.rawcode].direction===current.direction;
       // 단일·끝딜은 필수 역할이 아니다. 마딜 덱에 아직 없으면 단일·끝딜 유닛의 비용을 조금 낮게 본다(마딜 보조에 단일·끝딜이 많다).
       const prefer=code=>current.direction==="magic"&&!(current.metrics.finisherOrSingle>0)&&(units[code]?.finisher||units[code]?.single)&&stunTiers.has(tierOf(code))?1.15:1;
       for(const role of roles){
