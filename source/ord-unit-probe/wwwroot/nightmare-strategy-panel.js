@@ -285,7 +285,7 @@ function create(options){
   }
   // 역할 추천(단계별): 지금 보유 유닛의 역할 지표를 같은 방향 클리어 기록 중앙값과 나란히 보이고, 모자란 항목을 구분한다.
   const role=deck.sourceEvidence?.kind==="role_recommendation"?deck.sourceEvidence:null;
-  const roleNames={main:"주딜",line:"라인",boss:"보스",enraged:"광폭화",slow:"이감",stun:"스턴",armor:"방깎",bossKiller:"보잡"};
+  const roleNames={main:"주딜",line:"라인",boss:"보스",enraged:"광폭화",slow:"이감",stun:"스턴",armor:"방깎",bossKiller:"보잡",quattro:"콰트로"};
   const roleMains=new Set(role?list(role.mains).length?list(role.mains):[role.main]:[]);
   const roleOf=new Map(role?[...Array.from(roleMains,code=>[code,["main"]]),...list(role.picks).map(pick=>[pick.rawcode,list(pick.roles)])]:[]);
   if(role){
@@ -297,6 +297,8 @@ function create(options){
    if(finite(metrics.stunUptime)&&finite(threshold.stunUptime?.median))chip("stun","스턴 "+Math.round(metrics.stunUptime*100)+"/"+Math.round(threshold.stunUptime.median*100)+"%");
    if(deck.direction==="physical"||role.direction==="physical")if(finite(metrics.armor)&&finite(threshold.armor?.median))chip("armor","방깎 "+Math.round(metrics.armor)+"/"+Math.round(threshold.armor.median));
    chip("bossKiller",gaps.bossKiller>0?"보잡 없음":null);
+   const quattro=role.quattro;
+   if(Number.isSafeInteger(quattro?.owned)&&Number.isSafeInteger(quattro?.required)&&quattro.required>0)line.append(el("span","ord-na-chip"+(quattro.owned<quattro.required?" ord-na-short":""),"콰트로 "+Math.min(quattro.owned,quattro.required)+"/"+quattro.required));
    if(line.childNodes?.length!==0)panel.append(line);
   }
   const brulee=bruleeAction(result),order=list(result.order).map(item=>typeof item==="string"?item:item.rawcode),positions=new Map(order.map((item,index)=>[item,index+1]));
