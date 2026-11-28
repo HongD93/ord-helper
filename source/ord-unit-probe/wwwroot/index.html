@@ -29,9 +29,10 @@ const canonicalTiers = [
   {id:"legendary",label:"전설",column:3}, {id:"hidden",label:"히든",column:4},
   {id:"limited",label:"제한",column:4}, {id:"transcendent",label:"초월",column:5},
   {id:"immortal",label:"불멸",column:6}, {id:"eternal",label:"영원",column:6},
-  {id:"changed",label:"변화된",column:7}, {id:"random",label:"랜덤 유닛",column:7},
+  // 오른쪽 열은 신비 아래로 왜곡·세라핌·변화·특수 순서이고 랜덤전용은 맨 아래다.
   {id:"mystery",label:"신비",column:7}, {id:"distorted",label:"왜곡",column:7},
-  {id:"specialunit",label:"특수",column:7}, {id:"seraphim",label:"세라핌",column:7},
+  {id:"seraphim",label:"세라핌",column:7}, {id:"changed",label:"변화된",column:7},
+  {id:"specialunit",label:"특수",column:7}, {id:"random",label:"랜덤 유닛",column:7},
   {id:"other",label:"기타",column:0}
 ];
 const tierSettings = new Map(canonicalTiers.map(tier => [tier.id,tier]));
