@@ -231,6 +231,12 @@
         const entry=row=>({rawcode:row.rawcode,cost:row.cost,gain:Number(row.roleGain.toFixed(4)),roles:[role]});
         return {phase:"role",mains,role,current,after:pool[0].after,pick:entry(pool[0]),pool:pool.slice(0,poolSize).map(entry),mainCandidates:[]};
       }
+      // 콰트로 미션처럼 정해진 유닛을 채워야 하면(fallbackRole), 역할을 줄이는 후보가 없어도 남은 조합 비용이 가장 낮은 후보를 고른다.
+      const fallbackRole=typeof options?.fallbackRole==="string"&&/^[a-z]{1,16}$/.test(options.fallbackRole)?options.fallbackRole:null;
+      if(fallbackRole&&usable.length){
+        const pool=usable.slice().sort((a,b)=>a.cost-b.cost||a.rawcode.localeCompare(b.rawcode)).slice(0,poolSize).map(row=>({rawcode:row.rawcode,cost:row.cost,gain:0,roles:[fallbackRole]}));
+        return {phase:"role",mains,role:fallbackRole,current,after:trial(pool[0].rawcode),pick:pool[0],pool,mainCandidates:[]};
+      }
       return {phase:"done",mains,role:null,current,after:current,pick:null,pool:[],mainCandidates:[]};
     }
 

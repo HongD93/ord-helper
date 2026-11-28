@@ -96,6 +96,19 @@ test('a physical main takes armor reduction and stun before slow, and a boss kil
   const onlyKillers=all.filter(row=>!(data.units[row.rawcode].effects||[]).length&&data.units[row.rawcode].bossKiller);
   assert.equal(advisor.nextStep({counts:{H09A:1},candidates:onlyKillers,elder:'나스쥬로'}).role,'bossKiller');
 });
+test('a fallback role such as the quattro mission picks the cheapest allowed candidate when no role gap shrinks',()=>{
+  // 역할을 줄이지 못하는 후보만 있으면 보통은 고르지 않지만, fallbackRole이 있으면 가장 싼 후보를 그 역할로 고른다.
+  const plain=Object.keys(data.units).filter(code=>!data.units[code].skinOf&&!(data.units[code].effects||[]).length&&!data.units[code].bossKiller&&data.units[code].direction==='magic').slice(0,4).map((rawcode,index)=>({rawcode,cost:9-index}));
+  const normal=advisor.nextStep({counts:{H09A:1},candidates:plain,elder:'나스쥬로'});
+  assert.equal(normal.pick,null);assert.equal(normal.phase,'done');
+  const quattro=advisor.nextStep({counts:{H09A:1},candidates:plain,elder:'나스쥬로',fallbackRole:'quattro'});
+  assert.equal(quattro.phase,'role');assert.equal(quattro.role,'quattro');
+  assert.equal(quattro.pick.rawcode,plain[plain.length-1].rawcode);assert.deepEqual(quattro.pick.roles,['quattro']);
+  for(let index=1;index<quattro.pool.length;index+=1)assert(quattro.pool[index-1].cost<=quattro.pool[index].cost);
+  // 역할을 줄이는 후보가 있으면 fallbackRole이 있어도 보통 역할을 먼저 고른다.
+  const all=Object.keys(data.units).filter(code=>!data.units[code].skinOf).map(rawcode=>({rawcode,cost:10}));
+  assert.notEqual(advisor.nextStep({counts:{H09A:1},candidates:all,elder:'나스쥬로',fallbackRole:'quattro'}).role,'quattro');
+});
 test('several mains can be owned and another main-tier dealer can be the next pick for line damage',()=>{
   const both=advisor.nextStep({counts:{H09F:1,H0B5:1},candidates:[{rawcode:'h045',cost:2}],elder:'새턴'});
   assert.deepEqual(new Set(both.mains),new Set(['H09F','H0B5']));

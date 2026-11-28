@@ -172,7 +172,7 @@
       const required=Array.from(needed.values()).reduce((sum,count)=>sum+count,0);
       return {maximum:1,required,valid:required<=1,units:Array.from(needed,([rawcode,count])=>({rawcode,count}))};
     };
-    // 보유 패 기준 역할 추천(2026-11-28): 클리어 기록 덱 대신 주딜과 역할 유닛 목표를 만든다(콰트로 미션은 기존 방식).
+    // 보유 패 기준 역할 추천(2026-11-28): 클리어 기록 덱 대신 주딜과 역할 유닛 목표를 만든다(콰트로 미션도 같은 계산, 2026-11-29).
     // 조합 비용은 패 적합 모듈의 UNIT 원가에서 지금 패가 덮는 조상 재료 원가를 뺀 값이다(덱 사전 점수와 같은 기준).
     const roleAdvisor=options.roleRecommendations===true&&RoleAdvisor?RoleAdvisor.create(options.roleProfile,catalog):null;
     const roleCost=roleAdvisor&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
@@ -219,10 +219,16 @@
       const groups=[{rawcodes:Object.keys(transcendenceCapacity.slotCosts),maximum:transcendenceCapacity.maximum}];
       // 단계별 추천: 덱 전체가 아니라 지금 만들 한 단계(주딜이 없으면 주딜, 있으면 가장 부족한 역할의 유닛 1기)만 목표로 둔다.
       // 후보 묶음(pool)은 보강 자동 칸에도 넘기므로 조합 경로가 없는 후보를 감안해 넉넉히 받는다.
-      const step=roleAdvisor.nextStep({counts:inventory,candidates,elder,upperLimit,limitedGroups:groups,poolSize:7});
+      // 콰트로 미션: 대상 유닛(KING 조건 생산 결과)을 4기 모을 때까지 주딜과 다음 역할 후보를 대상 유닛 안에서만 고른다.
+      // 역할을 줄이는 대상 유닛이 없으면 가장 싸게 만드는 대상 유닛을 고른다. 미션의 누적 조합 수는 읽지 못하므로 지금 보유 수로 센다.
+      const quattroCode=code=>quattroResults.has(canonicalGoal(code));
+      const quattroOwned=settings.includeQuattroMission===true?Array.from(inventory).filter(([code,count])=>count>0&&quattroCode(code)).reduce((sum,[,count])=>sum+count,0):null;
+      const quattroActive=quattroOwned!==null&&quattroOwned<4;
+      const step=roleAdvisor.nextStep({counts:inventory,candidates:quattroActive?candidates.filter(row=>quattroCode(row.rawcode)):candidates,elder,upperLimit,limitedGroups:groups,poolSize:7,
+        ...(quattroActive?{fallbackRole:"quattro"}:{})});
       const nameOf=code=>units.get(code)?.displayName||units.get(code)?.name||code;
       const summary=assessment=>({metrics:assessment.metrics,gaps:assessment.gaps});
-      const evidence=fields=>({kind:"role_recommendation",elder,recordIds:[],urls:[],clearVerified:false,...fields});
+      const evidence=fields=>({kind:"role_recommendation",elder,recordIds:[],urls:[],clearVerified:false,...(quattroOwned!==null?{quattro:{owned:quattroOwned,required:4}}:{}),...fields});
       if(step.phase==="main"){
         // 주딜 후보(가장 빨리 만드는 순서로 최대 3개)를 각각 하나의 목표로 두어 사용자가 고를 수 있게 한다. 지표는 지금 보유 유닛 기준이다.
         return step.mainCandidates.map((row,index)=>{
@@ -236,7 +242,7 @@
         current:summary(step.current),threshold:step.current.threshold,...fields});
       if(!step.pick)return [{id:mainsId,name:mainsName+" 다음 역할",direction:step.current.direction,coreGoals,recordPresenceGoals:true,supportSlots:[],sourceEvidence:roleEvidence({picks:[],rank:0})}];
       // 다음 역할 유닛은 같은 역할 후보 앞쪽 3개를 각각 목표 덱으로 둔다. 추천 순서(rank)를 지키고, 앞 덱이 막히면(조합 조건·랜덤 재료·초월 위습 등) 자동 선택이 다음 덱을 고른다.
-      return step.pool.slice(0,3).map((entry,rank)=>({id:mainsId+":"+entry.rawcode,name:mainsName+" 다음 역할 · "+nameOf(entry.rawcode),direction:step.current.direction,coreGoals,recordPresenceGoals:true,
+      return step.pool.slice(0,3).map((entry,rank)=>({id:mainsId+":"+entry.rawcode,name:mainsName+(quattroActive?" 콰트로 · ":" 다음 역할 · ")+nameOf(entry.rawcode),direction:step.current.direction,coreGoals,recordPresenceGoals:true,
         supportSlots:[{id:"role-0",roles:entry.roles,count:1,preferredRawcodes:[entry.rawcode],required:true}],sourceEvidence:roleEvidence({picks:[entry],rank})}));
     }
     const nativeMap=Boolean(hash&&hash===combat.map?.sha256),rulesMap=Boolean(hash&&hash===rules.map?.sha256);
@@ -1293,7 +1299,7 @@
         const ownedAdvanced=Array.from(inventory).some(([code,count])=>count>0&&(includeMysteriousDecks||!mysterious(code))&&code!=="h0C8"&&!investmentMaterialProxies.has(code)&&advanced.has(units.get(code)?.tier)&&units.get(code)?.playable===true&&!excludedSummons.has(code));
         if(ownedAdvanced&&!(craftRunning&&earlyStorySnapshot))earlyStoryAdvancedSeen=true;
         if(craftRunning&&earlyStorySnapshot&&!manualFinal)return{...earlyStorySnapshot,nextBruleeRoute:null,earlyStory:{...earlyStorySnapshot.earlyStory,craftRunning:true},craftTargets:[],goalCraftTargets:earlyStorySnapshot.goalCraftTargets.map(target=>({...target,available:false,reason:"craft_running",expectedSteps:[],expectedStepCount:0})),planningMs:Date.now()-started};
-        if(!craftRunning&&!includeQuattroMission&&!manualFinal&&!earlyStoryAdvancedSeen&&settings.firstInvestmentAmbiguous!==true&&!firstInvestmentRawcode&&settings.kingPathEntryCompatibility.status!=="blocked"){
+        if(!craftRunning&&(!includeQuattroMission||roleAdvisor)&&!manualFinal&&!earlyStoryAdvancedSeen&&settings.firstInvestmentAmbiguous!==true&&!firstInvestmentRawcode&&settings.kingPathEntryCompatibility.status!=="blocked"){
           const rows=earlyStoryAdvisor.candidates(inventory,settings).filter(row=>requiredOwnedMaterialsAvailable?.([{rawcode:row.rawcode,count:1}],inventory,settings.protectedCounts)!==false),actions=new Map(),held=countsOf(settings.protectedCounts),ids=[];
           const planOptions={items:settings.items,recipeConditions:settings.recipeConditions,localPlayer:settings.localPlayer,supportedRecipeIds:settings.supportedRecipeIds,allowChoiceWisps:settings.allowChoiceWisps===true,protectedCounts:held,preserveGoalOrder:true,maxSteps:64,maxSearchNodes:settings.maxSearchNodes||16000,planningKingCraftBudget:settings.planningKingCraftBudget};
           for(const row of rows){
@@ -1383,8 +1389,8 @@
         templates=[...templates,...variants];
       }
       if(!includeMysteriousDecks)templates=templates.filter(template=>!mysteriousDependent(template));
-      // 역할 추천이 켜져 있으면 클리어 기록 덱 대신 역할 목표 덱을 쓴다(콰트로 미션은 기존 방식). 주딜이 없으면 기존 덱을 그대로 둔다.
-      const roleDecks=!includeQuattroMission?roleTemplates(inventory,settings):[];
+      // 역할 추천이 켜져 있으면 클리어 기록 덱 대신 역할 목표 덱을 쓴다(콰트로 미션 포함). 역할 목표를 만들지 못하면 기존 덱을 그대로 둔다.
+      const roleDecks=roleTemplates(inventory,settings);
       if(roleDecks.length){templates=roleDecks;missingRandomBases=[];}
       const holdingQuattroDeck=includeQuattroMission&&craftRunning&&lastSelectedTemplate?.id===selectedId;
       if(!nativeMap&&!historicalRosterOnly||counts==null||!templates.length&&!(supportAdapter&&missingRandomBases.length)&&!holdingQuattroDeck||typeof graph.planDeck!=="function"){
@@ -1471,7 +1477,7 @@
         const original=adaptationBases.get(template.sourceEvidence?.baseTemplateId)||(template===busyTemplate?lastSelectedSupportBase:null);
         return Boolean(supportAdapter&&original&&Records.originalClearTemplate(original,catalog)&&supportAdapter.isAdaptation(template,original));
       };
-      const allowed=allTemplates.filter(t=>(includeMysteriousDecks||!mysteriousDependent(t))&&recordSourceAllowed(t)&&capacityAllowed(t)&&(includeKingPathDecks||!kingPathDependent(resolve(t,inventory,settings),t))&&(t.id===busyTemplate?.id||eligible(t)&&(!includeQuattroMission||hasQuattroGoals(resolve(t,inventory,settings).fixedGoals))&&["physical","magic","hybrid","unknown"].includes(t.direction)&&(settings.direction==null||settings.direction==="all"||settings.direction===t.direction)));
+      const allowed=allTemplates.filter(t=>(includeMysteriousDecks||!mysteriousDependent(t))&&recordSourceAllowed(t)&&capacityAllowed(t)&&(includeKingPathDecks||!kingPathDependent(resolve(t,inventory,settings),t))&&(t.id===busyTemplate?.id||eligible(t)&&(!includeQuattroMission||t.sourceEvidence?.kind==="role_recommendation"||hasQuattroGoals(resolve(t,inventory,settings).fixedGoals))&&["physical","magic","hybrid","unknown"].includes(t.direction)&&(settings.direction==null||settings.direction==="all"||settings.direction===t.direction)));
       if(settings.preferredDeckId&&!upperRebase&&settings.preferredDeckId!==suppressedPreferredId&&(settings.manualDeckChoice!==false||!selectedId)&&(!craftRunning||!selectedId)&&!(legendChanged&&!upperAnchors.size&&settings.manualDeckChoice===false)&&allowed.some(t=>t.id===settings.preferredDeckId)){
         if(selectedId&&selectedId!==settings.preferredDeckId)resolved.delete(settings.preferredDeckId);
         selectedId=settings.preferredDeckId;
