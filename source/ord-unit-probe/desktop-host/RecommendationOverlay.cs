@@ -8,6 +8,7 @@ internal sealed class RecommendationOverlay : Form
     private const int ToggleHotkey = 1;
     private const uint ToggleModifiers = 0x0002 | 0x0004 | 0x4000; // Ctrl, Shift, no repeat
     private const int WmHotkey = 0x0312;
+    private const double GoldIconShare = 0.582;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 150 };
     private readonly Font titleFont = new("Malgun Gothic", 13, FontStyle.Bold);
     private readonly Font bodyFont = new("Malgun Gothic", 9);
@@ -140,14 +141,17 @@ internal sealed class RecommendationOverlay : Form
         bounds = Rectangle.Empty;
         var origin = new Point();
         if (!ClientToScreen(window, ref origin)) return false;
-        var game = Rectangle.Intersect(new Rectangle(origin.X, origin.Y, client.Right, client.Bottom),
-            Screen.FromHandle(window).WorkingArea);
+        var full = new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+        var game = Rectangle.Intersect(full, Screen.FromHandle(window).WorkingArea);
         var scale = Math.Max(96u, GetDpiForWindow(window)) / 96d;
         var width = (int)(350 * scale);
         var height = (int)(144 * scale);
         var inset = (int)(16 * scale);
         if (game.Width < width + 2 * inset || game.Height < height + 4 * inset) return false;
-        bounds = new Rectangle(game.Right - width - inset, game.Top + 3 * inset, width, height);
+        // 오른쪽 위는 맵의 라운드 표시를 가리므로 화면 위 자원 표시줄의 금 아이콘 아래에 둔다.
+        // 1.28은 4:3 화면을 창 너비에 맞춰 늘리므로 금 아이콘은 창 너비의 약 58% 지점이다(2560 너비에서 약 1490).
+        var left = Math.Clamp(full.Left + (int)(full.Width * GoldIconShare), game.Left + inset, game.Right - width - inset);
+        bounds = new Rectangle(left, game.Top + 3 * inset, width, height);
         return true;
     }
 
