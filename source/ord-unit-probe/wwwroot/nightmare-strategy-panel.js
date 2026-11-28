@@ -10,6 +10,9 @@ const topTiers=new Set(["초월","불멸","영원","제한","신비"]);
 const list=value=>Array.isArray(value)?value:[];
 const nextCraft=result=>list(result?.craftTargets).find(target=>nextTiers.has(target.tier)&&target.playable!==false&&target.isSummon!==true);
 const text=value=>typeof value==="string"?value.trim():"";
+// 목표 덱이 모두 막혀 고를 덱이 없을 때 보일 막힌 이유(덱마다 붙는 추천 가능성 판정).
+const blockedReasonNames={unowned_random_only_material:"랜덤전용 재료 없음",confirmed_recipe_condition_blocked:"조합 조건 막힘",king_path_craft_budget:"패왕의길 조합 수 부족",shared_choice_budget_exhausted:"초월 위습 부족"};
+const blockedReasons=result=>result?.targetDeck?[]:Array.from(new Set(list(result?.alternatives).filter(deck=>deck?.recommendationFeasibility?.status==="blocked").flatMap(deck=>list(deck.recommendationFeasibility.reasons)).map(reason=>blockedReasonNames[reason]).filter(Boolean)));
 const code=value=>typeof value==="string"&&/^[A-Za-z0-9]{4}$/.test(value);
 const finite=value=>typeof value==="number"&&Number.isFinite(value);
 const kingPathModes=new Set(["off","standard","martial_law"]);
@@ -76,7 +79,9 @@ function create(options){
   if(state.catalog!==labelCatalog){labelCatalog=state.catalog;labelUnits=new Map(list(labelCatalog?.units).filter(unit=>code(unit?.rawcode)).map(unit=>[unit.rawcode,unit]));}
   const goals=list(deck?.goals),goalCodes=new Set(goals.map(goal=>goal.rawcode)),ordered=[...list(deck?.coreRawcodes).filter(rawcode=>goalCodes.has(rawcode)),...goals.map(goal=>goal.rawcode)],seen=new Set(),native=[];
   for(const rawcode of ordered){const unit=labelUnits.get(rawcode);if(seen.has(rawcode)||unit?.playable!==true)continue;seen.add(rawcode);const name=unitText(unit,text(unit.displayName||unit.properName||unit.name)).replace(/\|c[0-9a-f]{8}|\|r/gi,"").replace(/\|n/gi," ").replace(/\s*-\s*(?:흔함|안흔함|특별|희귀|전설|히든|초월|불멸|영원|제한|신비|왜곡|변화|랜덤전용|특수|세라핌)\s*$/,"").trim();if(name)native.push({rawcode,name,tier:unit.tier});}
-  const upper=native.filter(unit=>finalTiers.has(unit.tier)),cores=new Set(list(deck?.coreRawcodes)),coreNames=native.filter(unit=>cores.has(unit.rawcode));
+  // 역할 추천 덱은 주딜이 같고 다음 역할 유닛만 다르므로 그 유닛도 이름에 붙인다.
+  const picks=new Set(deck?.sourceEvidence?.kind==="role_recommendation"?list(deck.sourceEvidence.picks).map(pick=>pick?.rawcode):[]);
+  const upper=native.filter(unit=>finalTiers.has(unit.tier)||picks.has(unit.rawcode)),cores=new Set(list(deck?.coreRawcodes)),coreNames=native.filter(unit=>cores.has(unit.rawcode));
   const label=upper.length?upper.map(unit=>unit.name+"("+unit.tier+")").join(" · "):(coreNames.length?coreNames:native).map(unit=>unit.name).join(" · ")||"목표 덱";
   return previousRecord(deck)?"[이전 맵 기록] "+label:label;
  }
@@ -272,7 +277,8 @@ function create(options){
   appendPathControls(controls);head.append(controls);
   panel.append(head);
   if(!deck||result.mapCompatible===false){
-   const unavailable=result?.quattroMissionActive===true?"현재 패로 이어갈 콰트로 목표 덱이 없습니다.":result?.mapCompatible===true?result.searchComplete===false?"현재 패에 맞는 목표 덱을 찾지 못했습니다.":"현재 패로 이어갈 목표 덱이 없습니다.":"현재 맵의 목표 덱을 확인하지 못했습니다.";
+   const blocked=blockedReasons(result);
+   const unavailable=result?.quattroMissionActive===true?"현재 패로 이어갈 콰트로 목표 덱이 없습니다.":blocked.length?"지금 만들 수 있는 목표 덱이 없습니다 · "+blocked.join(" · "):result?.mapCompatible===true?result.searchComplete===false?"현재 패에 맞는 목표 덱을 찾지 못했습니다.":"현재 패로 이어갈 목표 덱이 없습니다.":"현재 맵의 목표 덱을 확인하지 못했습니다.";
    panel.append(el("div","ord-na-empty",state.calculating?"목표 덱 확인 중":state.error?"목표 덱을 불러오지 못했습니다.":unavailable));
    if(state.error&&options.onRetry){const retry=el("button","ord-na-name","다시 계산");retry.type="button";retry.addEventListener("click",()=>options.onRetry());panel.append(retry);}
    renderReinforcements(result);return;
@@ -376,11 +382,14 @@ function create(options){
    action:state.craftCanStop===true&&!state.craftStopRequested&&typeof options.onStopCraft==="function"?"stop":null,actionKey:"stop"};
   if(state.priorityAction)return {...state.priorityAction,percent:null,action:null,actionKey:null};
   if(state.error||state.result?.mapCompatible===false)return null;
+  const blocked=state.calculating||state.result?.phase==="early_story"?[]:blockedReasons(state.result);
+  if(blocked.length)return {title:"만들 수 있는 목표 덱 없음",detail:blocked.join(" · "),percent:null,action:null,actionKey:null};
   const brulee=bruleeAction(state.result);
   if(brulee&&!state.calculating)return {title:brulee.label,detail:[brulee.toward,brulee.steps,brulee.point].filter(Boolean).join(" · "),percent:null,action:null,actionKey:null};
   const target=nextCraft(state.result);
   const goals=state.result?.phase==="early_story"?list(state.result.earlyStory?.candidates):list(state.result?.targetDeck?.goals);
-  const goal=goals.find(candidate=>candidate.rawcode===(target?.towardRawcode||target?.rawcode))||goals.find(candidate=>(candidate.owned||0)<(candidate.count||1));
+  // 초반 희귀 단계 조합(forRawcode)은 그 희귀 재료가 들어가는 첫 전설·히든 후보를 제목으로 보인다.
+  const goal=goals.find(candidate=>candidate.rawcode===(target?.forRawcode||target?.towardRawcode||target?.rawcode))||goals.find(candidate=>(candidate.owned||0)<(candidate.count||1));
   const unit=goal||target;
   const name=unitText(unit,text(unit?.name)||"");
   if(!name)return null;

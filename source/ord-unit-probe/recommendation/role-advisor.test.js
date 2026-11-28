@@ -60,13 +60,20 @@ test('without an owned main only the fastest main candidates are offered, no rol
   assert.equal(step.phase,'main');
   assert.deepEqual(step.mainCandidates.map(row=>row.rawcode),['H0B5','H09F']);
   assert.equal(step.pick,null);assert.deepEqual(step.pool,[]);
+  // 역할 후보 묶음을 크게 받아도 주딜 후보는 3개까지만 낸다.
+  const mains=Object.keys(data.units).filter(code=>advisor.mainEligible(code)).map(rawcode=>({rawcode,cost:1}));
+  assert(mains.length>3);
+  assert.equal(advisor.nextStep({counts:{},candidates:mains,poolSize:7}).mainCandidates.length,3);
 });
-test('with an owned main the next step fills the largest gap with the cheapest meaningful unit',()=>{
+test('with an owned main the next step fills a support gap first, the largest one, with the cheapest meaningful unit',()=>{
   const candidates=['h045','h03V','h03O','h0A1','h081','H09F','H0B4'].map((rawcode,index)=>({rawcode,cost:2+index}));
   const step=advisor.nextStep({counts:{H0B5:1},candidates,elder:'새턴'});
   assert.equal(step.phase,'role');assert.deepEqual(step.mains,['H0B5']);
-  const largest=Math.max(...Object.values(step.current.gaps));
-  assert.equal(step.current.gaps[step.role],largest);
+  // 주딜이 있으면 딜 외 역할을 먼저 채운다. 마딜은 스턴·이감이 먼저이고 그 안에서는 가장 큰 부족분이다.
+  const first=Object.entries(step.current.gaps).filter(([key,value])=>(key==='stun'||key==='slow')&&value>1e-9);
+  assert.equal(step.current.direction,'magic');assert(first.length,'a lone main leaves stun or slow gaps');
+  assert(step.role==='stun'||step.role==='slow',step.role);
+  assert.equal(step.current.gaps[step.role],Math.max(...first.map(([,value])=>value)));
   assert(step.after.gaps[step.role]<step.current.gaps[step.role]);
   assert.deepEqual(step.pick.roles,[step.role]);assert(step.pick.gain>=.05);
   assert.equal(step.pool[0].rawcode,step.pick.rawcode);assert(step.pool.length<=3);
@@ -75,20 +82,37 @@ test('with an owned main the next step fills the largest gap with the cheapest m
   const limited=advisor.nextStep({counts:{H0B5:1},candidates,elder:'새턴',upperLimit:1});
   assert(!Advisor.upperTiers.has(data.units[limited.pick.rawcode].tier));
 });
+test('a physical main takes armor reduction and stun before slow, and a boss killer comes after them',()=>{
+  // 초월 징베만 있으면 보잡 부족분(1)이 가장 크지만 물딜은 방깎·스턴부터 채운다.
+  const all=Object.keys(data.units).filter(code=>!data.units[code].skinOf).map(rawcode=>({rawcode,cost:10}));
+  const step=advisor.nextStep({counts:{H09A:1},candidates:all,elder:'나스쥬로'});
+  assert.equal(step.current.direction,'physical');assert.equal(step.current.gaps.bossKiller,1);
+  assert(step.role==='armor'||step.role==='stun',step.role);
+  assert.equal(step.current.gaps[step.role],Math.max(step.current.gaps.armor,step.current.gaps.stun));
+  // 방깎·스턴을 채울 후보가 없으면 이감, 그다음 보잡이다.
+  // 공속·마젠 버프도 징베 스턴 가동률을 올리므로 이감 효과만 있는 유닛으로 본다.
+  const noArmorStun=all.filter(row=>!(data.units[row.rawcode].effects||[]).some(([kind])=>kind!=='slow'));
+  assert.equal(advisor.nextStep({counts:{H09A:1},candidates:noArmorStun,elder:'나스쥬로'}).role,'slow');
+  const onlyKillers=all.filter(row=>!(data.units[row.rawcode].effects||[]).length&&data.units[row.rawcode].bossKiller);
+  assert.equal(advisor.nextStep({counts:{H09A:1},candidates:onlyKillers,elder:'나스쥬로'}).role,'bossKiller');
+});
 test('several mains can be owned and another main-tier dealer can be the next pick for line damage',()=>{
   const both=advisor.nextStep({counts:{H09F:1,H0B5:1},candidates:[{rawcode:'h045',cost:2}],elder:'새턴'});
   assert.deepEqual(new Set(both.mains),new Set(['H09F','H0B5']));
-  const all=Object.keys(data.units).filter(code=>!data.units[code].skinOf).map(rawcode=>({rawcode,cost:10}));
-  const step=advisor.nextStep({counts:{H0B5:1},candidates:all,elder:'새턴'});
+  // 딜 외 역할을 채울 후보가 없으면 라인딜로 넘어가고, 같은 방향의 주딜급 딜러가 후보가 된다.
+  const plain=Object.keys(data.units).filter(code=>!data.units[code].skinOf&&!(data.units[code].effects||[]).length&&!data.units[code].bossKiller).map(rawcode=>({rawcode,cost:10}));
+  const step=advisor.nextStep({counts:{H0B5:1},candidates:plain,elder:'새턴'});
   assert.equal(step.role,'line');assert(advisor.mainEligible(step.pick.rawcode));
 });
 test('damage roles only take dealers of the deck direction',()=>{
   assert.equal(advisor.unit('H09A').direction,'physical');
-  const all=Object.keys(data.units).filter(code=>!data.units[code].skinOf).map(rawcode=>({rawcode,cost:10}));
-  const step=advisor.nextStep({counts:{H09A:1},candidates:all,elder:'나스쥬로'});
+  const plain=Object.keys(data.units).filter(code=>!data.units[code].skinOf&&!(data.units[code].effects||[]).length&&!data.units[code].bossKiller).map(rawcode=>({rawcode,cost:10}));
+  assert(plain.filter(row=>data.units[row.rawcode].direction==='magic').length>=10,'mostly magic dealers');
+  const step=advisor.nextStep({counts:{H09A:1},candidates:plain,elder:'나스쥬로'});
   assert.equal(step.current.direction,'physical');
-  assert(['line','boss','enraged'].includes(step.role),'the largest gap of a lone main is a damage role');
   for(const row of step.pool)assert.notEqual(data.units[row.rawcode].direction,'magic',row.rawcode);
+  const magicMain=advisor.nextStep({counts:{H0B5:1},candidates:plain,elder:'새턴'});
+  assert(magicMain.pool.length&&magicMain.pool.every(row=>data.units[row.rawcode].direction!=='physical'));
 });
 test('the physical or magic standard follows the owned mains',()=>{
   assert.equal(advisor.unit('H09F').direction,'physical');

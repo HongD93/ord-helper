@@ -108,7 +108,27 @@
     const brulee=Brulee?.create(catalog,options.bruleeCopy,{recipeGraph:graph});
     const mysteryRows=rows=>(rows||[]).some(row=>[typeof row==="string"?row:row?.rawcode,...(Array.isArray(row?.candidateRawcodes)?row.candidateRawcodes:[])].some(mysterious));
     const recommendationRecordData=data=>!data||includeMysteriousDecks?data:{...data,records:(data.records||[]).filter(record=>!mysteryRows(record.goals)&&!mysteryRows(record.entries)&&!mysteryRows(record.goalProjection?.excluded))};
-    const requiredOwnedMaterialsAvailable=catalog.map?.sha256===classic2331Hash?rayleighAvailable:null;
+    // 2.331 신비 유닛은 조합식에 들어가는 랜덤전용 유닛을 이미 가졌을 때만 추천한다(예: 요츠바 없이 타츠마키를 추천하지 않는다).
+    // 랜덤전용 재료가 없는 다른 조합식(타츠마키의 아이템 조합 등)은 이 판단에 쓰지 않는다. 역할 추천·보강·기록 덱이 같은 확인을 쓴다.
+    const randomOnlyUnits=new Set((catalog.tiers||[]).filter(tier=>String(tier.label||tier.id)==="랜덤전용").flatMap(tier=>tier.unitRawcodes||[]));
+    const mysteryRandomNeeds=new Map();
+    for(const recipe of catalog.recipes||[]){
+      if(!mysterious(recipe.resultUnitRawcode))continue;
+      const needs=(recipe.ingredients||[]).filter(item=>String(item?.type).toUpperCase()==="UNIT"&&randomOnlyUnits.has(item.rawcode)).map(item=>({rawcode:item.rawcode,count:Math.max(1,Number(item.count)||1)}));
+      if(needs.length){if(!mysteryRandomNeeds.has(recipe.resultUnitRawcode))mysteryRandomNeeds.set(recipe.resultUnitRawcode,[]);mysteryRandomNeeds.get(recipe.resultUnitRawcode).push(needs);}
+    }
+    function mysteryRandomAvailable(goals,stock){
+      const used=new Map();
+      for(const goal of goals||[]){
+        const code=goal?.rawcode;if(!mysterious(code))continue;
+        const missing=Math.max(0,(goal.count||1)-(stock.get(code)||0));if(!missing)continue;
+        const route=(mysteryRandomNeeds.get(code)||[]).find(needs=>needs.every(need=>(stock.get(need.rawcode)||0)-(used.get(need.rawcode)||0)>=need.count*missing));
+        if(!route)return false;
+        for(const need of route)used.set(need.rawcode,(used.get(need.rawcode)||0)+need.count*missing);
+      }
+      return true;
+    }
+    const requiredOwnedMaterialsAvailable=catalog.map?.sha256===classic2331Hash?(goals,stock,protectedCounts)=>rayleighAvailable(goals,stock,protectedCounts)&&mysteryRandomAvailable(goals,stock):null;
     const makeRecordProvider=data=>data&&Records?Records.create(catalog,combat,recommendationRecordData(data),{recipeGraph:graph,recordOnly,minRecordVersion,generateAlternatives:!recordOnly,handFitAdvisor,requiredOwnedMaterialsAvailable,hasQuattroGoals}):null;
     const handFitAdvisor=options.handFitRecommendations===true&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
     const earlyStoryAdvisor=options.earlyStoryRecommendations===true&&EarlyStory?EarlyStory.create(catalog,combat,options.storyRankings,{recipeGraph:graph,materialOnly:historicalRosterOnly}):null;
@@ -156,7 +176,7 @@
     // 조합 비용은 패 적합 모듈의 UNIT 원가에서 지금 패가 덮는 조상 재료 원가를 뺀 값이다(덱 사전 점수와 같은 기준).
     const roleAdvisor=options.roleRecommendations===true&&RoleAdvisor?RoleAdvisor.create(options.roleProfile,catalog):null;
     const roleCost=roleAdvisor&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
-    const roleElders={warcury:"워큐리",saturn:"새턴",nasujuro:"나스쥬로"},roleSignatures=new Map();
+    const roleElders={warcury:"워큐리",saturn:"새턴",nasujuro:"나스쥬로"};
     function roleRemainingCost(code,inventory){
       const value=roleCost.valueOf(code);if(value===null)return null;
       const demand=roleCost.ancestors(code);let used=0;
@@ -208,16 +228,16 @@
         return step.mainCandidates.map((row,index)=>{
           const main=row.rawcode,direction=roleAdvisor.unit(main)?.direction,current=roleAdvisor.assess(inventory,{elder,direction});
           return {id:"role:"+main,name:nameOf(main)+" 주딜",direction:current.direction,coreGoals:[{rawcode:main,count:1}],recordPresenceGoals:true,supportSlots:[],
-            sourceEvidence:evidence({phase:"main",main,mains:[main],mainReason:index===0?"fastest":"alternative",direction:current.direction,role:null,picks:[],pool:[],current:summary(current),threshold:current.threshold})};
+            sourceEvidence:evidence({phase:"main",main,mains:[main],mainReason:index===0?"fastest":"alternative",direction:current.direction,role:null,picks:[],pool:[],rank:index,current:summary(current),threshold:current.threshold})};
         });
       }
-      const id="role:"+step.mains.join("+"),signature=step.pick?.rawcode||"";
-      // 같은 주딜이라도 다음 역할 유닛이 바뀌면 목표 해석 캐시(resolved)를 지운다.
-      if(roleSignatures.get(id)!==signature){roleSignatures.set(id,signature);resolved.delete(id);}
-      return [{id,name:step.mains.map(nameOf).join("·")+" 다음 역할",direction:step.current.direction,coreGoals:step.mains.map(code=>({rawcode:code,count:1})),recordPresenceGoals:true,
-        supportSlots:step.pick?[{id:"role-0",roles:step.pick.roles,count:1,preferredRawcodes:[step.pick.rawcode],required:true}]:[],
-        sourceEvidence:evidence({phase:step.phase,main:step.mains[0],mains:step.mains,mainReason:"owned",direction:step.current.direction,role:step.role,picks:step.pick?[step.pick]:[],pool:step.pool,
-          current:summary(step.current),threshold:step.current.threshold})}];
+      const mainsId="role:"+step.mains.join("+"),mainsName=step.mains.map(nameOf).join("·"),coreGoals=step.mains.map(code=>({rawcode:code,count:1}));
+      const roleEvidence=fields=>evidence({phase:step.phase,main:step.mains[0],mains:step.mains,mainReason:"owned",direction:step.current.direction,role:step.role,pool:step.pool,
+        current:summary(step.current),threshold:step.current.threshold,...fields});
+      if(!step.pick)return [{id:mainsId,name:mainsName+" 다음 역할",direction:step.current.direction,coreGoals,recordPresenceGoals:true,supportSlots:[],sourceEvidence:roleEvidence({picks:[],rank:0})}];
+      // 다음 역할 유닛은 같은 역할 후보 앞쪽 3개를 각각 목표 덱으로 둔다. 추천 순서(rank)를 지키고, 앞 덱이 막히면(조합 조건·랜덤 재료·초월 위습 등) 자동 선택이 다음 덱을 고른다.
+      return step.pool.slice(0,3).map((entry,rank)=>({id:mainsId+":"+entry.rawcode,name:mainsName+" 다음 역할 · "+nameOf(entry.rawcode),direction:step.current.direction,coreGoals,recordPresenceGoals:true,
+        supportSlots:[{id:"role-0",roles:entry.roles,count:1,preferredRawcodes:[entry.rawcode],required:true}],sourceEvidence:roleEvidence({picks:[entry],rank})}));
     }
     const nativeMap=Boolean(hash&&hash===combat.map?.sha256),rulesMap=Boolean(hash&&hash===rules.map?.sha256);
     const resolved=new Map(),goalContexts=new Map();let selectedId=null,session=null,firstInvestmentRawcode=null,progressCache=new Map();
@@ -1291,6 +1311,19 @@
           legalRows.sort((a,b)=>(materialOnlyFallback?readyOrder(a,b):0)||percent(b)-percent(a)||ratio(b)-ratio(a)||readyOrder(a,b)||unitGap(a)-unitGap(b)||((actions.get(a.rawcode)?.choiceWisps??a.progress?.choiceWispNeeded??Infinity)-(actions.get(b.rawcode)?.choiceWisps??b.progress?.choiceWispNeeded??Infinity))||woodGap(a)-woodGap(b)||(a.storyRank??Infinity)-(b.storyRank??Infinity)||a.rawcode.localeCompare(b.rawcode));
           const top=legalRows.slice(0,3),topCodes=new Set(top.map(row=>row.rawcode));for(const id of ids)if(!topCodes.has(id.slice("early-story:".length)))goalContexts.delete(id);
           if(top.length||earlyStoryAdvisor.candidateCount>0){const targets=top.map(row=>actions.get(row.rawcode)),best=targets.find(target=>target.available===true);selectedId=null;lastSelectedTemplate=null;lastSelectedSupportBase=null;
+            // 첫 전설·히든을 아직 끝까지 만들 수 없으면, 앞 후보부터 그 조합식에 들어가는 희귀 재료 중 지금 만들 수 있는 것을 다음 자동 조합으로 둔다(오버레이에서 희귀 단위로 조합, 사용자 지정).
+            let rareStep=null;
+            if(!best)for(const row of top){
+              const rares=unique((catalog.recipes||[]).filter(recipe=>recipe.resultUnitRawcode===row.rawcode&&Graph.isProductionRecipe(recipe)).flatMap(recipe=>(recipe.ingredients||[])
+                .filter(item=>String(item?.type).toUpperCase()==="UNIT"&&units.get(item.rawcode)?.tier==="희귀"&&(inventory.get(item.rawcode)||0)<Math.max(1,Number(item.count)||1)).map(item=>item.rawcode)));
+              for(const rare of rares){
+                const id="early-step:"+rare;goalContexts.set(id,{roster:{goals:[{...info(rare),count:1}]},held,options:planOptions});
+                const action=goalActions({id,assessment:{compositionStatus:"early_story_single_unit"},acquisitionPlan:{sharedChoiceFeasible:true},kingPathConstraint:{entryCompatibility:settings.kingPathEntryCompatibility}},inventory,settings)[0];
+                goalContexts.delete(id);
+                if(action?.available===true){rareStep={...action,origin:"early_story_rare_step",forRawcode:row.rawcode};break;}
+              }
+              if(rareStep)break;
+            }
             const earlyStory={
               candidates:top,selectedRawcode:top[0]?.rawcode||null,policy:earlyStoryAdvisor.policy,
               ...(earlyStoryAdvisor.materialOnly?{materialOnly:true}:{}),
@@ -1299,7 +1332,7 @@
               evaluatedCandidateCount:rows.length,craftRunning:false
             };
             const copy=top[0]?nextBruleeRoute({id:"early-story:"+top[0].rawcode,craftTargets:best?.towardRawcode===top[0].rawcode?[best]:[],goalCraftTargets:targets,assessment:{},acquisitionPlan:{}},inventory,settings):null;
-            earlyStorySnapshot={schemaVersion:1,phase:"early_story",targetDeck:null,selectedDeckId:null,alternatives:[],earlyStory,goalCraftTargets:targets,craftTargets:best&&!copy?[best]:[],...(copy?{nextBruleeRoute:copy}:{}),order:top.map(row=>row.rawcode),recommendationPolicy,canConfirmClear:false,searchComplete:true,evaluatedDeckCount:0,eligibleDeckCount:0,planningMs:Date.now()-started};return earlyStorySnapshot;}
+            earlyStorySnapshot={schemaVersion:1,phase:"early_story",targetDeck:null,selectedDeckId:null,alternatives:[],earlyStory,goalCraftTargets:targets,craftTargets:copy?[]:best?[best]:rareStep?[rareStep]:[],...(copy?{nextBruleeRoute:copy}:{}),order:top.map(row=>row.rawcode),recommendationPolicy,canConfirmClear:false,searchComplete:true,evaluatedDeckCount:0,eligibleDeckCount:0,planningMs:Date.now()-started};return earlyStorySnapshot;}
           for(const id of ids)goalContexts.delete(id);
         }
         earlyStorySnapshot=null;
@@ -1498,6 +1531,8 @@
         rankedCandidates=rerankKnown(rankedCandidates,comparePrefix,deck=>damageGroup(deck)===group?expectedLineDelta(deck):null,(a,b)=>b-a);
       }
       candidates.splice(0,candidates.length,...rankedCandidates);
+      // 역할 추천 덱은 추천 엔진이 정한 순서(rank)를 그대로 쓴다. 막힌 덱을 건너뛰는 것은 아래 자동 선택이 한다.
+      if(candidates.length&&candidates.every(deck=>deck.sourceEvidence?.kind==="role_recommendation"))candidates.sort((a,b)=>(a.sourceEvidence.rank??0)-(b.sourceEvidence.rank??0)||a.id.localeCompare(b.id));
       const finalRanks=new Map();let tieRank=0;
       candidates.forEach((deck,index)=>{
         const previous=candidates[index-1];
