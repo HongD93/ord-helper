@@ -152,6 +152,9 @@
     // 보유 패 기준 역할 추천(2026-11-28): 클리어 기록 덱 대신 주딜과 역할 유닛 목표를 만든다(콰트로 미션도 같은 계산, 2026-11-29).
     // 조합 비용은 패 적합 모듈의 UNIT 원가에서 지금 패가 덮는 조상 재료 원가를 뺀 값이다(덱 사전 점수와 같은 기준).
     const roleAdvisor=options.roleRecommendations===true&&RoleAdvisor?RoleAdvisor.create(options.roleProfile,catalog):null;
+    // 특강 표식(예: 시키의 함대)은 스킬로 잠깐 나타났다 사라지므로, 이번 판에서 한 번이라도 보면 판이 끝날 때까지 가진 것으로 역할 추천에 넘긴다.
+    const traitMarkers=(Array.isArray(options.roleProfile?.traitDirections)?options.roleProfile.traitDirections:[]).map(row=>row?.markerRawcode).filter(code=>typeof code==="string");
+    const seenTraitMarkers=new Set();
     const roleCost=roleAdvisor&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
     const roleElders={warcury:"워큐리",saturn:"새턴",nasujuro:"나스쥬로"};
     function roleRemainingCost(code,inventory){
@@ -162,6 +165,7 @@
     }
     function roleTemplates(inventory,settings){
       if(!roleAdvisor||typeof roleCost?.valueOf!=="function")return [];
+      const roleCounts=new Map(inventory);for(const marker of seenTraitMarkers)if(!((roleCounts.get(marker)||0)>0))roleCounts.set(marker,1);
       const allowed=settings.supportedRecipeIds==null?null:new Set(Array.from(settings.supportedRecipeIds,String));
       // 특수 조건(SPEC: 모건·폭시·블고리 등 특수 유닛)으로만 만드는 유닛은 조건을 채울 수 있는지 알 수 없어 새로 만들 후보에서 뺀다(보유하면 후보).
       const freeRecipe=recipe=>!(recipe.ingredients||[]).some(item=>String(item?.type).toUpperCase()==="SPEC");
@@ -201,7 +205,7 @@
       const quattroCode=code=>quattroResults.has(canonicalGoal(code));
       const quattroOwned=settings.includeQuattroMission===true?Array.from(inventory).filter(([code,count])=>count>0&&quattroCode(code)).reduce((sum,[,count])=>sum+count,0):null;
       const quattroActive=quattroOwned!==null&&quattroOwned<4;
-      const step=roleAdvisor.nextStep({counts:inventory,candidates:quattroActive?candidates.filter(row=>quattroCode(row.rawcode)):candidates,elder,upperLimit,limitedGroups:groups,poolSize:7,
+      const step=roleAdvisor.nextStep({counts:roleCounts,candidates:quattroActive?candidates.filter(row=>quattroCode(row.rawcode)):candidates,elder,upperLimit,limitedGroups:groups,poolSize:7,
         ...(quattroActive?{fallbackRole:"quattro"}:{})});
       const nameOf=code=>units.get(code)?.displayName||units.get(code)?.name||code;
       const summary=assessment=>({metrics:assessment.metrics,gaps:assessment.gaps});
@@ -209,7 +213,7 @@
       if(step.phase==="main"){
         // 주딜 후보(가장 빨리 만드는 순서로 최대 3개)를 각각 하나의 목표로 두어 사용자가 고를 수 있게 한다. 지표는 지금 보유 유닛 기준이다.
         return step.mainCandidates.map((row,index)=>{
-          const main=row.rawcode,direction=roleAdvisor.unit(main)?.direction,current=roleAdvisor.assess(inventory,{elder,direction});
+          const main=row.rawcode,direction=roleAdvisor.unit(main)?.direction,current=roleAdvisor.assess(roleCounts,{elder,direction});
           return {id:"role:"+main,name:nameOf(main)+" 주딜",direction:current.direction,coreGoals:[{rawcode:main,count:1}],recordPresenceGoals:true,supportSlots:[],
             sourceEvidence:evidence({phase:"main",main,mains:[main],mainReason:index===0?"fastest":"alternative",direction:current.direction,role:null,picks:[],pool:[],rank:index,current:summary(current),threshold:current.threshold})};
         });
@@ -1142,7 +1146,8 @@
       const evidenceSettings={...settings};for(const key of ["wood","gold","preferredDeckId","manualDeckChoiceRevision","maxMilliseconds"])delete evidenceSettings[key];
       feasibilityEvidenceContext=semanticKey([inventory,evidenceSettings]);
       const identity=settings.sessionIdentity||settings.sessionId||null;
-      if(identity&&identity!==session){earlyStorySnapshot=null;earlyStoryAdvancedSeen=false;}
+      if(identity&&identity!==session){earlyStorySnapshot=null;earlyStoryAdvancedSeen=false;seenTraitMarkers.clear();}
+      for(const marker of traitMarkers)if((inventory.get(marker)||0)>0)seenTraitMarkers.add(marker);
       if(identity&&identity!==session){lastConfirmedCombatScenario=null;pendingCombatScenarioReplan=false;lastIncludeKingPathDecks=null;lastKingPathMode=null;pendingKingPathPreferenceReplan=false;pendingKingPathTargetSelection=false;observedKingTopLowerBound=0;}
       if(identity&&identity!==session){lastConfirmedItems=null;pendingItemReplan=false;pendingFirstInvestmentReplan=false;previousPermanentStock=null;pendingStockRecompare=false;lastConfirmedRewardBudget=null;pendingRewardBudgetReplan=false;lastRandomHistoryFacts=null;pendingRandomHistoryReplan=false;lastKnownRecipeConditions=new Map();pendingRecipeConditionReplan=false;resolved.clear();goalContexts.clear();selectedId=null;session=identity;firstInvestmentRawcode=null;previousUpper=null;upperAnchors=new Map();ownUpperIntermediates=new Map();deferredUpper=new Map();wasCraftRunning=false;lastCraftTarget=null;ownExpectedResults=new Set();lastManualRevision=null;lastPreferredId=null;suppressedPreferredId=null;rebaseRevision=0;rebaseInfo=null;lastSelectedTemplate=null;lastIdleDirection=null;}
       const permanentStock=counts==null?null:Array.from(inventory).filter(([code,count])=>count>0&&(units.get(code)?.playable===true||inventoryWispRawcodes.has(code))&&units.get(code)?.isSummon!==true&&!excludedSummons.has(code)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([code,count])=>code+":"+count).join("|");

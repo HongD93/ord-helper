@@ -77,6 +77,7 @@
     let timer = null, timeout = null, pending = null, result = null, failed = false, destroyed = false;
     let firstInvestment = null, investmentBaseline = null, investmentAmbiguous = false, starterPhaseSeen = false, manualDeckChoice = false, manualDeckChoiceRevision = 0, lastSemanticKey = "", lastBudget = null, blockingRecompute = true, resourceRefreshPending = false;
     let recommendInFlight=null;
+    const seenTraitMarkers=new Set();
     let reinforcementRole="auto";
     let priorityAction=null,lastOverlayMessage="";
     const overlayBridge=root.chrome?.webview;
@@ -286,6 +287,7 @@
         panel.setSettings({boss:"unknown",round:null,wood:null,preferredDeckId:null},{notify:false});
         result = null; pending = null; stopWorker();
         firstInvestment = null; investmentBaseline = null; investmentAmbiguous = false; starterPhaseSeen = false; manualDeckChoice = false; lastSemanticKey = ""; lastBudget = null; resourceRefreshPending = false;
+        seenTraitMarkers.clear();
       }
       session = currentSession;
       const catalogUnits = Array.isArray(state.catalog.units) ? state.catalog.units : null;
@@ -296,6 +298,9 @@
       const relevantTransient=code=>!excludedSummons.has(code)&&(!combatTransientCodes.has(code)||referencedCodes.has(code));
       const inventoryCodes = catalogUnits ? new Set(catalogUnits.filter(unit=>unit.playable===true&&relevantTransient(unit.rawcode)||combatTransientCodes.has(unit.rawcode)&&referencedCodes.has(unit.rawcode)).map(unit=>unit.rawcode).concat(resourceCodes)) : null;
       const inventory = new Map(Array.from(state.counts).filter(([code,count])=>count>0&&relevantTransient(code)&&(!inventoryCodes||inventoryCodes.has(code))));
+      // 특강 표식(역할 자료 traitDirections, 예: 시키의 함대)은 스킬로 몇 초씩 나타났다 사라지므로, 이번 판에서 본 적이 있으면 1로 고정해 넘긴다(깜빡임마다 다시 계산하지 않게).
+      for(const row of Array.isArray(roleProfile?.traitDirections)?roleProfile.traitDirections:[]){const code=row?.markerRawcode;if(typeof code==="string"&&/^[A-Za-z0-9]{4}$/.test(code)&&(state.counts.get(code)||0)>0)seenTraitMarkers.add(code);}
+      for(const code of seenTraitMarkers)inventory.set(code,1);
       const investmentUnits = new Map((catalogUnits||[]).filter(unit=>unit.playable===true&&["전설","히든"].includes(unit.tier)&&!["h076","h04T","h04Y","h05D","h0CA","h0C8"].includes(unit.rawcode)).map(unit=>[unit.rawcode,unit]));
       const investmentCounts = new Map(Array.from(inventory).filter(([code])=>investmentUnits.has(code)));
       // 전설 전용 v1 기록은 히든의 선행 여부를 입증하지 못하므로 새 관측 이력과 섞지 않는다.
