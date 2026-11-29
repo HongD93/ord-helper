@@ -74,7 +74,6 @@ function create(options){
  let deckSelectionActive=false,deckSelectionNode=null,queuedRender=false;
  let labelCatalog=null,labelUnits=new Map();
  function unitText(unit,fallback){if(typeof options.formatUnitName!=="function"||!unit)return fallback;try{return text(options.formatUnitName({...unit,displayName:fallback}))||fallback;}catch{return fallback;}}
- const previousRecord=deck=>list(deck?.sourceEvidence?.balanceAdjustment?.risks).some(risk=>risk.kind==="historical_composition_only");
  function deckLabel(deck){
   if(state.catalog!==labelCatalog){labelCatalog=state.catalog;labelUnits=new Map(list(labelCatalog?.units).filter(unit=>code(unit?.rawcode)).map(unit=>[unit.rawcode,unit]));}
   const goals=list(deck?.goals),goalCodes=new Set(goals.map(goal=>goal.rawcode)),ordered=[...list(deck?.coreRawcodes).filter(rawcode=>goalCodes.has(rawcode)),...goals.map(goal=>goal.rawcode)],seen=new Set(),native=[];
@@ -83,7 +82,7 @@ function create(options){
   const picks=new Set(deck?.sourceEvidence?.kind==="role_recommendation"?list(deck.sourceEvidence.picks).map(pick=>pick?.rawcode):[]);
   const upper=native.filter(unit=>finalTiers.has(unit.tier)||picks.has(unit.rawcode)),cores=new Set(list(deck?.coreRawcodes)),coreNames=native.filter(unit=>cores.has(unit.rawcode));
   const label=upper.length?upper.map(unit=>unit.name+"("+unit.tier+")").join(" · "):(coreNames.length?coreNames:native).map(unit=>unit.name).join(" · ")||"목표 덱";
-  return previousRecord(deck)?"[이전 맵 기록] "+label:label;
+  return label;
  }
  const panel=el("section","ord-na");panel.setAttribute("aria-label","악몽 목표 덱");host.append(panel);
  const busy=()=>pending||state.craftRunning===true;
@@ -232,7 +231,7 @@ function create(options){
   const result=state.result,deck=result?.targetDeck,head=el("div","ord-na-head");head.append(el("h2","ord-na-title","목표 덱"));
   appendStop(head);
   if(lanes[deck?.mode])head.append(el("span","ord-na-chip",lanes[deck.mode]));
-  const evidenceLabels={clear_record:"클리어 기록 기반",role_similar_alternative:"기록의 역할 대체",native_fallback:"역할 구성 기반",role_recommendation:"역할 추천"};
+  const evidenceLabels={native_fallback:"역할 구성 기반",role_recommendation:"역할 추천"};
   if(evidenceLabels[deck?.sourceEvidence?.kind])head.append(el("span","ord-na-chip",evidenceLabels[deck.sourceEvidence.kind]));
   const combatValidation=deck?.combatValidation,combatLabels={risk_detected:"전투 보강 권장",conditional_model:"전투 조건부 평가",evidence_limited:"전투 근거 일부 확인",role_incomplete:"필수 역할 부족",unknown:"전투 평가 미확인",unavailable:"전투 자료 확인 필요"};
   if(combatValidation)head.append(el("span","ord-na-chip",combatLabels[combatValidation.status]||"전투 평가 미확인"));
@@ -250,13 +249,6 @@ function create(options){
   else if(deck?.recommendationFeasibility?.status==="blocked")head.append(el("span","ord-na-chip","제작 조건 불충족"));
   const investment=deck?.firstInvestment;
    if(investment?.matched===true&&["전설","히든"].includes(investment.tier)&&text(investment.name))head.append(el("span","ord-na-chip","첫 "+investment.tier+" · "+unitText(investment,text(investment.name))));
-  const adjustment=deck?.sourceEvidence?.balanceAdjustment;
-  if(previousRecord(deck))head.append(el("span","ord-na-chip","이전 맵 기록"));
-  if(adjustment?.currentProfileReevaluation===true&&/^2\.[0-9]{3}$/.test(adjustment.sourceVersion||"")&&adjustment.sourceVersion!=="2.323"){
-   const badge=el("span","ord-na-chip",adjustment.sourceVersion+" 기반 · 2.323 보정");
-   const changes=list(adjustment.changes).map(change=>text(change.summary)).filter(Boolean);
-   if(changes.length)badge.title=changes.slice(0,8).join("\n");head.append(badge);
-  }
   if(elders[state.elder?.id])head.append(el("span","ord-na-chip",elders[state.elder.id]));
   const items=state.items,itemKnown=items?.status==="confirmed"&&Number.isInteger(state.localPlayer)&&items.localPlayer===state.localPlayer&&items.source?.readOnly===true&&Object.keys(itemNames).every(code=>items.counts?.[code]===0||items.counts?.[code]===1);
   if(itemKnown){const owned=Object.keys(itemNames).filter(code=>items.counts[code]>0).map(code=>itemNames[code]);head.append(el("span","ord-na-chip",owned.length?"보유 아이템 · "+owned.join(" · "):"보유 아이템 없음"));}

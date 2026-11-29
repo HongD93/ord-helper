@@ -153,10 +153,13 @@
     // 주딜은 초월·불멸·영원·제한급 최상위(자료 mainTiers, 신비는 신비함을 켠 경우만 후보로 들어온다)에서 단독 라인 시간이 기준 이하인 유닛이다.
     const mainTiers=new Set(Array.isArray(data.mainTiers)&&data.mainTiers.length?data.mainTiers:upperTiers);
     const mainEligible=code=>Boolean(units[code])&&mainTiers.has(tierOf(code))&&finite(soloLine(code))&&soloLine(code)<=(data.mainLineSecondsLimit||360);
-    // 덱 방향: 방깎 158 라인 처리 속도를 물딜·마딜로 나눠 큰 쪽.
-    function directionOf(counts){
+    // 특강으로 피해 방향이 바뀌는 유닛(자료 traitDirections): 보유 패에 표식 유닛이 있으면 그 방향으로 본다(예: 시키의 함대가 있으면 금사자 시키는 물딜).
+    const traitDirections=(Array.isArray(data.traitDirections)?data.traitDirections:[]).filter(row=>typeof row?.rawcode==="string"&&typeof row.markerRawcode==="string"&&(row.direction==="physical"||row.direction==="magic"));
+    const directionFor=(code,owned)=>traitDirections.find(row=>row.rawcode===code&&(owned?.get(row.markerRawcode)||0)>0)?.direction??units[code]?.direction;
+    // 덱 방향: 방깎 158 라인 처리 속도를 물딜·마딜로 나눠 큰 쪽. owned는 특강 표식을 찾을 전체 보유 패다.
+    function directionOf(counts,owned=counts){
       let physical=0,magic=0;
-      for(const [code,count] of counts){const seconds=soloLine(code);if(!seconds)continue;if(units[code].direction==="physical")physical+=count/seconds;else if(units[code].direction==="magic")magic+=count/seconds;}
+      for(const [code,count] of counts){const seconds=soloLine(code);if(!seconds)continue;const direction=directionFor(code,owned);if(direction==="physical")physical+=count/seconds;else if(direction==="magic")magic+=count/seconds;}
       return physical>=magic?"physical":"magic";
     }
     const deficit={time:(value,target)=>finite(target)&&target>0?(finite(value)?Math.min(2,Math.max(0,value/target-1)):2):0,
@@ -206,8 +209,8 @@
         const ranked=candidates.filter(row=>mainEligible(row.rawcode)&&allowed(row)).sort((a,b)=>a.cost-b.cost||soloLine(a.rawcode)-soloLine(b.rawcode));
         return {phase:"main",mains:[],role:null,pick:null,pool:[],mainCandidates:ranked.slice(0,mainCount).map(row=>({rawcode:row.rawcode,cost:row.cost}))};
       }
-      // 방향(물딜·마딜 기준)은 가진 주딜들의 라인 처리 속도로 정한다.
-      const settings={elder,main:mains[0],direction:directionOf(new Map(mains.map(code=>[code,counts.get(code)])))};
+      // 방향(물딜·마딜 기준)은 가진 주딜들의 라인 처리 속도로 정한다. 특강 표식은 전체 보유 패에서 찾는다.
+      const settings={elder,main:mains[0],direction:directionOf(new Map(mains.map(code=>[code,counts.get(code)])),counts)};
       const current=assess(counts,settings),trials=new Map();
       const trial=code=>{if(!trials.has(code)){const deck=new Map(counts);deck.set(code,1);trials.set(code,assess(deck,settings));}return trials.get(code);};
       // 주딜이 있으면 50라운드 안팎까지는 버티므로 딜 외 역할(보잡·스턴·이감·방깎)의 부족분을 먼저 채우고, 라인·보스·광폭화 딜은 그 뒤에 본다(사용자 지정).
@@ -219,7 +222,7 @@
       const roles=Object.keys(current.gaps).filter(key=>current.gaps[key]>1e-9).sort((a,b)=>stage(a)-stage(b)||current.gaps[b]-current.gaps[a]||roleOrder.indexOf(a)-roleOrder.indexOf(b));
       const usable=candidates.filter(allowed);
       // 딜 역할(라인·보스·광폭화)은 덱 방향과 같은 딜러만 후보로 둔다(물딜 덱의 방깎은 마딜에 의미가 없다). 이감·스턴·방깎·보잡 역할은 방향을 가리지 않는다.
-      const sameDirection=row=>!units[row.rawcode]?.direction||units[row.rawcode].direction===current.direction;
+      const sameDirection=row=>{const direction=directionFor(row.rawcode,counts);return !direction||direction===current.direction;};
       // 단일·끝딜은 필수 역할이 아니다. 마딜 덱에 아직 없으면 단일·끝딜 유닛의 비용을 조금 낮게 본다(마딜 보조에 단일·끝딜이 많다).
       const prefer=code=>current.direction==="magic"&&!(current.metrics.finisherOrSingle>0)&&(units[code]?.finisher||units[code]?.single)&&stunTiers.has(tierOf(code))?1.15:1;
       for(const role of roles){
