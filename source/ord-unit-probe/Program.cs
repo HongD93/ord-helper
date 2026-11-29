@@ -118,11 +118,6 @@ if (args.Contains("--self-test-craft-speed"))
     await NikaMaterialChoiceTests.RunAsync();
     return;
 }
-if (args.Contains("--self-test-local-clear-recommendations"))
-{
-    await LocalClearRecommendationStoreTests.RunAsync();
-    return;
-}
 if (args.Contains("--self-test-run-recording"))
 {
     GameProgressionTests.Run();
@@ -133,7 +128,6 @@ if (args.Contains("--self-test-run-recording"))
 }
 if (args.Contains("--self-test"))
 {
-    await LocalClearRecommendationStoreTests.RunAsync();
     ProbeSelfTest.Run();
     GameResourcesTests.Run();
     GameItemsTests.Run();
@@ -209,12 +203,10 @@ object Capture()
         var process = candidates[0];
         ProcessModule? game = null;
         ProcessModule? storm = null;
-        var relatedModules = new List<string>();
         foreach (ProcessModule module in process.Modules)
         {
             if (module.ModuleName.Equals("Game.dll", StringComparison.OrdinalIgnoreCase)) game = module;
             if (module.ModuleName.Equals("Storm.dll", StringComparison.OrdinalIgnoreCase)) storm = module;
-            if (module.ModuleName.Contains("TMO", StringComparison.OrdinalIgnoreCase)) relatedModules.Add(module.ModuleName);
         }
         if (game is null) return new { status = "game_module_not_ready", timestamp = DateTimeOffset.UtcNow, processId = process.Id };
         var version = game.FileVersionInfo.FileVersion;
@@ -284,7 +276,6 @@ object Capture()
             recipeConditions,
             progression,
             startingEvolution,
-            relatedModules,
             // 위습·건물·더미가 포함될 수 있으므로 확정한 캐릭터 보유량과 구분한다.
             counts = data.Units.Where(UnitRules.IsActive).GroupBy(u => u.Rawcode).OrderBy(g => g.Key).Select(g => new
             {

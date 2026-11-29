@@ -1,6 +1,5 @@
 (function (root) {
   "use strict";
-  const evidenceHash=value=>typeof value==="string"&&/^[a-f0-9]{64}$/.test(value);
   const combatInventories = new WeakMap();
   const classic2331Hash = "20ce1b0918e56d18ad02a11a6dddf05298d6478037721f20a29702d4cd7b145d";
   const materialCombatForms = new Map([["H0B3","H0B2"],["h07J","h07L"]]);
@@ -71,122 +70,22 @@
     return identity;
   }
   const combatInventory=catalog=>combatInventories.get(catalog)||null;
-  const nativeRunId=value=>typeof value==="string"&&/^auto-\d{8}T\d{13}Z-[a-f0-9]{16}$/.test(value);
-  const nativeRoster=rows=>Array.isArray(rows)?rows.map(row=>[row?.rawcode,row?.count]).sort(([left],[right])=>String(left)<String(right)?-1:String(left)>String(right)?1:0):null;
-  function validNativeRecord(record,catalog){
-    const proof=record?.localNativeProof,version=record?.version,units=new Set((catalog?.units||[]).map(unit=>unit.rawcode)),mapHash=catalog?.map?.sha256;
-    if(record?.sourceProvider!=="local-native"||record.sourceOutcome!=="local_native_victory_confirmed"||record.id!=="local-"+proof?.canonicalRunId||record.sourceUrl!=null||!Array.isArray(record.sourceUrls)||record.sourceUrls.length||!Array.isArray(record.sourceRecordIds)||record.sourceRecordIds.length!==1||record.sourceRecordIds[0]!==record.id||record.rosterComplete!==true||record.fullRosterCountsVerified!==true)return false;
-    if(proof?.schemaVersion!==1||proof.kind!=="verified_native_clear"||!nativeRunId(proof.canonicalRunId)||![proof.automaticRunSha256,proof.clearRecordSha256,proof.finalInventorySha256,proof.catalogMapHash].every(evidenceHash)||proof.catalogMapHash!==mapHash||proof.nativeVictoryConfirmed!==true||proof.terminalRound!==65||!Array.isArray(proof.roster)||!proof.roster.length)return false;
-    const mapVersion=String(catalog.map?.version||"").match(/^(\d+\.\d{3})(?:\[([^\]]+)\])?$/);
-    if(!mapVersion||proof.versionNumber!==mapVersion[1]||proof.variant!==(mapVersion[2]||null)||version?.number!==proof.versionNumber||version.variant!==proof.variant||version.numericVerified!==true||version.sourceNumericVersionVerified!==true||version.source!=="verified_native_loaded_map"||version.assumedByUser===true||version.datePolicyApplied===true)return false;
-    const terminal=Date.parse(proof.terminalObservedAt),active=Date.parse(proof.lastActiveObservedAt);
-    if(!Number.isFinite(terminal)||!Number.isFinite(active)||terminal<active||terminal-active>2000||!Array.isArray(record.entries)||!Array.isArray(record.goals))return false;
-    const validRows=rows=>rows.length<=512&&rows.every(row=>units.has(row?.rawcode)&&Number.isSafeInteger(row.count)&&row.count>0&&row.count<=1000000)&&new Set(rows.map(row=>row.rawcode)).size===rows.length;
-    if(!validRows(proof.roster)||!validRows(record.goals))return false;
-    const entries=record.entries.filter(row=>!["context_only","excluded_summon"].includes(row?.status));
-    if(!validRows(entries)||JSON.stringify(nativeRoster(proof.roster))!==JSON.stringify(nativeRoster(record.goals))||JSON.stringify(nativeRoster(proof.roster))!==JSON.stringify(nativeRoster(entries)))return false;
-    return entries.every(row=>{const quantity=row.quantityEvidence;return row.countVerified===true&&row.countMeaning==="verified_native_quantity"&&quantity?.kind==="verified_native_last_active_quantity"&&quantity.sourceProvider==="local-native"&&quantity.sourceCountVerified===true&&quantity.canonicalRunId===proof.canonicalRunId&&quantity.automaticRunSha256===proof.automaticRunSha256&&quantity.finalInventorySha256===proof.finalInventorySha256&&quantity.catalogMapHash===mapHash&&quantity.rawcode===row.rawcode&&quantity.count===row.count;});
-  }
-  function sameNativeRun(left,right){
-    const a=left.localNativeProof,b=right.localNativeProof;
-    return a.canonicalRunId===b.canonicalRunId&&a.automaticRunSha256===b.automaticRunSha256&&a.catalogMapHash===b.catalogMapHash&&a.versionNumber===b.versionNumber&&a.variant===b.variant&&Date.parse(a.terminalObservedAt)===Date.parse(b.terminalObservedAt)&&Date.parse(a.lastActiveObservedAt)===Date.parse(b.lastActiveObservedAt)&&JSON.stringify(nativeRoster(a.roster))===JSON.stringify(nativeRoster(b.roster));
-  }
-  function mergeLocalRecords(publicData,localData,catalog){
-    if(publicData?.schemaVersion!==1||publicData.catalogMapHash!==catalog?.map?.sha256||!Array.isArray(publicData.records)||localData?.schemaVersion!==1||localData.catalogMapHash!==publicData.catalogMapHash||!Array.isArray(localData.records)||localData.records.length>50000)throw new TypeError("local_record_snapshot_invalid");
-    const records=publicData.records.slice(),ids=new Map(records.map(record=>[record.id,record])),runs=new Map(),seen=new Set();
-    for(const record of records)if(record.sourceProvider==="local-native"&&validNativeRecord(record,catalog)){const id=record.localNativeProof.canonicalRunId;if(runs.has(id))throw new TypeError("local_record_duplicate_source");runs.set(id,record);}
-    for(const record of localData.records.slice().sort((a,b)=>String(a?.id)<String(b?.id)?-1:String(a?.id)>String(b?.id)?1:0)){
-      if(!validNativeRecord(record,catalog)||seen.has(record.localNativeProof.canonicalRunId))throw new TypeError("local_record_proof_invalid");
-      const id=record.localNativeProof.canonicalRunId;seen.add(id);
-      const existing=runs.get(id)||ids.get(record.id);
-      if(existing){if(!validNativeRecord(existing,catalog)||!sameNativeRun(existing,record))throw new TypeError("local_record_source_conflict");continue;}
-      records.push(record);ids.set(record.id,record);runs.set(id,record);
-    }
-    if(records.length>50000)throw new TypeError("local_record_snapshot_limit");
-    return records.length===publicData.records.length?publicData:{...publicData,records};
-  }
   function create(options) {
-    let state = null, combat = null, mechanics = null, clearRecords = null, rewardData = null, randomDrops = null, combatValidation = null, storyRankings = null, bruleeCopy = null, utilityCombat = null, worker = null, ready = false, busy = false;
+    let state = null, combat = null, mechanics = null, rewardData = null, randomDrops = null, combatValidation = null, storyRankings = null, bruleeCopy = null, utilityCombat = null, worker = null, ready = false, busy = false;
     let utilityTargetsProfile = null, lineDamageProfile = null, roleProfile = null;
     let revision = 0, signature = "", session = "", initializedMap = "", loading = false;
     let timer = null, timeout = null, pending = null, result = null, failed = false, destroyed = false;
     let firstInvestment = null, investmentBaseline = null, investmentAmbiguous = false, starterPhaseSeen = false, manualDeckChoice = false, manualDeckChoiceRevision = 0, lastSemanticKey = "", lastBudget = null, blockingRecompute = true, resourceRefreshPending = false;
-    let activeRecordsRevision=null,pendingRecordsSnapshot=null,recordUpdateInFlight=null,recordAckTimeout=null,recordPollTimer=null,recordFetchAbort=null,recordFetchBusy=false;
-    let baseRecordIds=[],recommendInFlight=null,historicalRecords=null;
-    let publicRecordsData=null,publicRecordsRevision=null,localRecordsData=null,localRecordsRevision=null;
+    let recommendInFlight=null;
     let reinforcementRole="auto";
     let priorityAction=null,lastOverlayMessage="";
     const overlayBridge=root.chrome?.webview;
     let overlayActionSerial=0,overlayActionKey="",overlayAction=null,activeOverlayDispatchId=null;
-    function validLiveRecords(data,manifest,requireBase=true){
-      const catalog=state?.catalog;
-      if(data?.schemaVersion!==1||data.catalogMapHash!==catalog?.map?.sha256||!Array.isArray(data.records)||data.records.length!==manifest.recordCount)return false;
-      const ids=new Set(),codes=new Set((catalog.units||[]).map(unit=>unit.rawcode));
-      for(const record of data.records){
-        if(typeof record?.id!=="string"||!record.id||record.id.length>120||ids.has(record.id)||!Array.isArray(record.goals)||!Array.isArray(record.entries)||record.goals.length>512||record.entries.length>512)return false;
-        ids.add(record.id);
-        for(const [name,rows]of [["goals",record.goals],["entries",record.entries]])for(const row of rows){
-          if(!Number.isSafeInteger(row?.count)||row.count<1||row.count>1000000)return false;
-          if(name==="goals"||row.rawcode!=null)if(typeof row.rawcode!=="string"||!codes.has(row.rawcode))return false;
-        }
-      }
-      return !requireBase||baseRecordIds.every(id=>ids.has(id));
-    }
-    function applyRecordUpdate(){
-      if(destroyed||!pendingRecordsSnapshot||state?.craftRunning||busy||recordUpdateInFlight)return false;
-      const snapshot=pendingRecordsSnapshot;
-      if(!worker){clearRecords=snapshot.data;activeRecordsRevision=snapshot.revision;pendingRecordsSnapshot=null;signature="";schedule(true);return true;}
-      if(!ready)return false;
-      pendingRecordsSnapshot=null;recordUpdateInFlight=snapshot;pending=null;revision++;blockingRecompute=true;show();
-      try{worker.postMessage({type:"records-update",recordsRevision:snapshot.revision,recordCount:snapshot.data.records.length,clearRecords:snapshot.data});}
-      catch{recordUpdateInFlight=null;stopWorker();signature="";schedule(true);return false;}
-      recordAckTimeout=setTimeout(()=>{recordAckTimeout=null;recordUpdateInFlight=null;stopWorker();signature="";failed=false;schedule(true);},12000);
-      return true;
-    }
-    async function fetchRecordSnapshot(local,controller){
-      const manifestUrl=local?"/api/local-clear-records/manifest":"/nightmare-records-live-manifest.json";
-      const response=await fetch(manifestUrl,{cache:"no-store",signal:controller.signal});if(!response.ok)return null;
-      const manifest=await response.json(),mapHash=state?.catalog?.map?.sha256;
-      const expectedUrl=local?"/api/local-clear-records/"+manifest.revision+".json":"/nightmare-records-live-"+manifest.revision+".json";
-      if(manifest?.schemaVersion!==1||manifest.catalogMapHash!==mapHash||!evidenceHash(manifest.revision)||!Number.isSafeInteger(manifest.recordCount)||manifest.recordCount<(local?0:Math.max(1,baseRecordIds.length))||manifest.recordCount>50000||manifest.dataUrl!==expectedUrl)return null;
-      if(manifest.revision===(local?localRecordsRevision:publicRecordsRevision))return null;
-      const payload=await fetch(manifest.dataUrl,{cache:"no-store",signal:controller.signal});if(!payload.ok)return null;
-      const bytes=await payload.arrayBuffer();if(bytes.byteLength>67108864)return null;
-      const digest=Array.from(new Uint8Array(await root.crypto.subtle.digest("SHA-256",bytes)),value=>value.toString(16).padStart(2,"0")).join("");if(digest!==manifest.revision)return null;
-      const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));if(!validLiveRecords(data,manifest,!local))return null;
-      if(local&&!data.records.every(record=>validNativeRecord(record,state.catalog)))return null;
-      return {revision:manifest.revision,data};
-    }
-    async function pollLiveRecords(){
-      if(destroyed||recordFetchBusy||!clearRecords||!state?.catalog||!root.crypto?.subtle||typeof AbortController==="undefined")return;
-      recordFetchBusy=true;const controller=new AbortController();recordFetchAbort=controller;
-      const abortTimer=setTimeout(()=>controller.abort(),10000);
-      try{
-        const updates=await Promise.allSettled([fetchRecordSnapshot(false,controller),fetchRecordSnapshot(true,controller)]);
-        if(destroyed)return;
-        const publicUpdate=updates[0].status==="fulfilled"?updates[0].value:null,localUpdate=updates[1].status==="fulfilled"?updates[1].value:null;
-        const publicData=publicUpdate?.data||publicRecordsData||clearRecords,localData=localUpdate?mergeLocalRecords(localRecordsData||{schemaVersion:1,catalogMapHash:publicData.catalogMapHash,records:[]},localUpdate.data,state.catalog):localRecordsData;
-        const data=localData?mergeLocalRecords(publicData,localData,state.catalog):publicData;
-        let nextRevision=publicUpdate?.revision??publicRecordsRevision;
-        if(data!==publicData)nextRevision=Array.from(new Uint8Array(await root.crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(data)))),value=>value.toString(16).padStart(2,"0")).join("");
-        if(destroyed||data.catalogMapHash!==state?.catalog?.map?.sha256)return;
-        publicRecordsData=publicData;if(publicUpdate)publicRecordsRevision=publicUpdate.revision;
-        localRecordsData=localData;if(localUpdate)localRecordsRevision=localUpdate.revision;
-        if(!nextRevision||[activeRecordsRevision,pendingRecordsSnapshot?.revision,recordUpdateInFlight?.revision].includes(nextRevision))return;
-        pendingRecordsSnapshot={revision:nextRevision,data};
-        if(!state?.craftRunning){revision++;pending=null;blockingRecompute=true;}
-        applyRecordUpdate();show();
-      }catch{}finally{clearTimeout(abortTimer);recordFetchBusy=false;if(recordFetchAbort===controller)recordFetchAbort=null;}
-    }
-    function startRecordPolling(){
-      if(recordPollTimer||!state?.catalog||clearRecords?.catalogMapHash!==state.catalog.map?.sha256||!root.crypto?.subtle||typeof AbortController==="undefined")return;
-      recordPollTimer=setInterval(pollLiveRecords,20000);pollLiveRecords();
-    }
     const panel = root.OrdNightmarePanel.create({
       host:options.host, onOpenUnit:options.onOpenUnit, onShowRecipe:options.onShowRecipe, formatUnitName:options.formatUnitName,
       onStopCraft:()=>{if(state?.craftRunning&&state?.capabilities?.stopCraftSupported===true)return options.onStopCraft?.();},
       onCraftTarget:(code,goalRawcode,origin,actionOptions)=>{
-        if(!connected()||state?.craftRunning||recordUpdateInFlight||pendingRecordsSnapshot||(busy||pending)&&blockingRecompute||state?.capabilities?.protectedCountsSupported!==true||state?.capabilities?.exactPlanSupported!==true)return;
+        if(!connected()||state?.craftRunning||(busy||pending)&&blockingRecompute||state?.capabilities?.protectedCountsSupported!==true||state?.capabilities?.exactPlanSupported!==true)return;
         const overlayActionId=actionOptions?.overlayActionId;
         if(overlayActionId!=null&&overlayActionId!==activeOverlayDispatchId)return;
         const sourceOptions=overlayActionId?{overlayActionId}:undefined;
@@ -204,7 +103,7 @@
       },
       onSettingsChange:() => { const next=panel.getSettings(),role=["stun","physical_shred","magic_shred"].includes(next.reinforcementRole)?next.reinforcementRole:"auto";if(role===reinforcementRole){manualDeckChoice = Boolean(next.preferredDeckId);manualDeckChoiceRevision++;}reinforcementRole=role;schedule(true); }, onRetry:() => {
         failed = false; signature = "";
-        if (!combat || !mechanics || !clearRecords || !rewardData || !randomDrops || !combatValidation?.unitModels || !combatValidation?.scenarios || !combatValidation?.recordEvidence) loadCombat(); else schedule(true);
+        if (!combat || !mechanics || !rewardData || !randomDrops || !combatValidation?.unitModels || !combatValidation?.scenarios || !combatValidation?.recordEvidence) loadCombat(); else schedule(true);
       }
     });
     const connected = () => Boolean(state?.catalog && state?.counts instanceof Map && state.liveState?.tone === "live" &&
@@ -253,14 +152,13 @@
       if (worker) worker.terminate();
       worker = null; ready = false; busy = false; initializedMap = "";
       recommendInFlight=null;
-      if(recordAckTimeout)clearTimeout(recordAckTimeout);recordAckTimeout=null;recordUpdateInFlight=null;
     }
     function publishOverlay() {
       const bridge=overlayBridge;
       if(!bridge)return;
       const snapshot=state?.snapshot;
       const card=!destroyed&&connected()&&(!failed||priorityAction||state.craftRunning)&&snapshot.progression?.gameEnded!==true?panel.overlayRecommendation():null;
-      const semanticKey=card?.action?JSON.stringify([session,snapshot.processId,snapshot.sessionIdentity,revision,activeRecordsRevision,card.action,card.actionKey]):"";
+      const semanticKey=card?.action?JSON.stringify([session,snapshot.processId,snapshot.sessionIdentity,revision,card.action,card.actionKey]):"";
       if(semanticKey!==overlayActionKey){
         overlayActionKey=semanticKey;
         overlayAction=semanticKey?{id:"overlay-"+(++overlayActionSerial),action:card.action,key:card.actionKey}:null;
@@ -275,7 +173,7 @@
       const message=event.data;
       if(destroyed||message?.type!=="recommendation-overlay-action"||!overlayAction||message.actionId!==overlayAction.id||!connected()||state.snapshot.progression?.gameEnded===true)return;
       const card=panel.overlayRecommendation(),action=overlayAction;
-      const currentKey=card?.action?JSON.stringify([session,state.snapshot.processId,state.snapshot.sessionIdentity,revision,activeRecordsRevision,card.action,card.actionKey]):"";
+      const currentKey=card?.action?JSON.stringify([session,state.snapshot.processId,state.snapshot.sessionIdentity,revision,card.action,card.actionKey]):"";
       if(currentKey!==overlayActionKey)return;
       overlayAction=null;overlayActionKey="";activeOverlayDispatchId=action.id;
       try{panel.requestOverlayAction(action.action,action.key,action.id);}
@@ -283,29 +181,25 @@
     }
     overlayBridge?.addEventListener?.("message",onOverlayAction);
     function show(error) {
-      panel.update({catalog:state?.catalog,result:connected() ? result : null, connected:connected(), priorityAction, calculating:connected() && (loading || Boolean(recordUpdateInFlight)||Boolean(pendingRecordsSnapshot)&&!state?.craftRunning || (busy || Boolean(pending)) && (blockingRecompute || !result)),
+      panel.update({catalog:state?.catalog,result:connected() ? result : null, connected:connected(), priorityAction, calculating:connected() && (loading || (busy || Boolean(pending)) && (blockingRecompute || !result)),
         error:error || null,craftRunning:Boolean(state?.craftRunning),craftStopRequested:Boolean(state?.craftStopRequested),craftCanStop:state?.capabilities?.stopCraftSupported===true,craftMessage:state?.craftMessage||"",
         craftTone:state?.craftTone||"",craftAvailable:state?.capabilities?.enabled===true&&Boolean(state?.capabilities?.token)&&state?.capabilities?.protectedCountsSupported===true&&state?.capabilities?.exactPlanSupported===true,
         elder:state?.snapshot?.elder||null,items:readItems(),rewardBudget:readRewardBudget(),randomHistory:readRandomHistory(),localPlayer:state?.snapshot?.localPlayer,itemCraftAvailable:state?.capabilities?.itemRequirementsSupported===true,readableItemRawcodes:Array.from(state?.capabilities?.readableItemRawcodes||[]),recipeConditions:readRecipeConditions(),recipeConditionsAvailable:state?.capabilities?.recipeConditionsSupported===true,specialRecipeConditionsAvailable:state?.capabilities?.specialRecipeConditionsSupported===true,readableConditionTypes:readableRecipeConditions()});
       publishOverlay();
       if(typeof options.onUiState==="function"){
         const card=panel.overlayRecommendation(),hasGoal=Boolean(result?.targetDeck||result?.earlyStory);
-        const calculating=Boolean(connected()&&(loading||recordUpdateInFlight||pendingRecordsSnapshot&&!state?.craftRunning||(busy||pending)&&(blockingRecompute||!result)));
+        const calculating=Boolean(connected()&&(loading||(busy||pending)&&(blockingRecompute||!result)));
         options.onUiState({scope:"advisor",enabled:card?.action==="craft"?1:0,total:hasGoal||card?.action==="craft"?1:0,
           connected:connected(),craftRunning:Boolean(state?.craftRunning),calculating,blocked:{}});
       }
       options.onCraftContextChange?.();
     }
     function initialize() {
-      if (!combat || !mechanics || !clearRecords || !state?.catalog || destroyed) return false;
+      if (!combat || !mechanics || !state?.catalog || destroyed) return false;
       const hash = state.catalog.map?.sha256;
-      const nativeData=combat.map?.sha256===hash&&mechanics.map?.sha256===hash&&clearRecords.catalogMapHash===hash;
-      if(!nativeData&&historicalRecords?.catalogMapHash===hash&&historicalRecords.projection?.kind==="historical_roster_identity"&&clearRecords.catalogMapHash!==hash){
-        clearRecords=publicRecordsData=historicalRecords;
-        baseRecordIds=historicalRecords.records.map(record=>record.id);
-        activeRecordsRevision=publicRecordsRevision=null;
-      }
-      if (!nativeData && (clearRecords.catalogMapHash!==hash||clearRecords.projection?.kind!=="historical_roster_identity")) {
+      const nativeData=combat.map?.sha256===hash&&mechanics.map?.sha256===hash;
+      // 현재 맵의 전투 자료가 없으면 역할 자료가 현재 맵과 맞을 때만 조합 구성으로 추천한다.
+      if (!nativeData && roleProfile?.catalogMapHash!==hash) {
         failed = true; pending = null; result = null;
         show("현재 맵에서 추천을 사용할 수 없어요."); return false;
       }
@@ -321,15 +215,9 @@
       worker.onmessage = event => {
         const message = event.data || {};
         if (destroyed||worker!==owningWorker) return;
-        if(message.type==="records-ready"||message.type==="records-error"){
-          const snapshot=recordUpdateInFlight;if(!snapshot||message.recordsRevision!==snapshot.revision)return;
-          if(recordAckTimeout)clearTimeout(recordAckTimeout);recordAckTimeout=null;recordUpdateInFlight=null;
-          if(message.type==="records-ready"){clearRecords=snapshot.data;activeRecordsRevision=snapshot.revision;}
-          signature="";pending=null;failed=false;if(!applyRecordUpdate())schedule(true);return;
-        }
         if (message.type === "ready") {
           if (timeout) clearTimeout(timeout);
-          timeout = null; ready = true;if(!applyRecordUpdate())flush();return;
+          timeout = null; ready = true;flush();return;
         }
         if (message.type === "error" && message.revision === undefined) {
           stopWorker(); pending = null; result = null; failed = true;
@@ -339,7 +227,7 @@
         recommendInFlight=null;
         if (timeout) clearTimeout(timeout);
         timeout = null; busy = false;
-        if (message.revision === revision&&(message.recordsRevision??null)===(activeRecordsRevision??null)&&connected()) {
+        if (message.revision === revision&&connected()) {
           if (message.type === "result") {
             result = message.result; failed = false;
             if(result?.phase==="early_story")starterPhaseSeen=true;
@@ -350,7 +238,7 @@
           }
           else { result = null; failed = true; pending = null; show("추천을 계산하지 못했어요. 다시 계산해 주세요."); }
         }
-        if(!applyRecordUpdate())flush();
+        flush();
         if(resourceRefreshPending&&!busy){resourceRefreshPending=false;schedule(false);}
       };
       worker.onerror = () => {
@@ -360,13 +248,12 @@
       };
       const inventory=combatInventory(state.catalog);
       const workerCatalog=inventory?{...state.catalog,combatInventory:inventory.workerMetadata}:state.catalog;
-      try { worker.postMessage({type:"init", catalog:workerCatalog, combat:nativeData?combat:{},rules:nativeData?mechanics:{},clearRecords,storyRankings,bruleeCopy,utilityCombat,utilityTargetsProfile,lineDamageProfile,roleProfile,
-        ...(nativeData?{randomDrops,combatValidation}:{}),recordsRevision:activeRecordsRevision}); }
+      try { worker.postMessage({type:"init", catalog:workerCatalog, combat:nativeData?combat:{},rules:nativeData?mechanics:{},storyRankings,bruleeCopy,utilityCombat,utilityTargetsProfile,lineDamageProfile,roleProfile,
+        ...(nativeData?{randomDrops,combatValidation}:{})}); }
       catch {
         stopWorker(); pending = null; result = null; failed = true;
         show("추천을 불러오지 못했어요. 다시 계산해 주세요."); return false;
       }
-      startRecordPolling();
       timeout = setTimeout(() => {
         stopWorker(); pending = null; result = null; failed = true;
         show("추천 정보를 불러오는 데 오래 걸리고 있어요. 다시 계산해 주세요.");
@@ -374,7 +261,7 @@
       return true;
     }
     function flush() {
-      if (!pending || busy || recordUpdateInFlight || !ready || !worker || !connected()) return;
+      if (!pending || busy || !ready || !worker || !connected()) return;
       const request = pending; pending = null; busy = true;recommendInFlight=request.revision;show();
       try { worker.postMessage(request); }
       catch {
@@ -485,18 +372,17 @@
     }
     function loadCombat() {
       loading = true; show();
-      Promise.all(["/data/nightmare-combat.json","/data/nightmare-rules.json","/data/nightmare-clear-records.json"].map(url=>
+      Promise.all(["/data/nightmare-combat.json","/data/nightmare-rules.json"].map(url=>
         fetch(url,{cache:"no-store"}).then(response=>{if(!response.ok)throw new Error("combat_profile_unavailable");return response.json();})
       ).concat([
         "/data/nightmare-rewards.json","/data/nightmare-random-drops.json","/data/nightmare-unit-combat-models.json","/data/nightmare-combat-scenarios.json",
-        "/data/nightmare-combat-record-evidence.json","/data/nightmare-story-speed-2.331.json","/data/nightmare-historical-records.json","/data/brulee-copy-2.331.json",
+        "/data/nightmare-combat-record-evidence.json","/data/nightmare-story-speed-2.331.json","/data/brulee-copy-2.331.json",
         "/data/nightmare-utility-combat-2.331.json","/data/nightmare-utility-targets-2.331.json","/data/nightmare-line-damage-2.331.json","/data/nightmare-role-profile-2.331.json"
-      ].map(url=>fetch(url,{cache:"no-store"}).then(response=>response.ok?response.json():null).catch(()=>null)))).then(([data,rules,records,rewards,drops,unitModels,scenarios,recordEvidence,storyData,history,copyProfile,utilityProfile,utilityTargetData,lineDamageData,roleProfileData]) => {
+      ].map(url=>fetch(url,{cache:"no-store"}).then(response=>response.ok?response.json():null).catch(()=>null)))).then(([data,rules,rewards,drops,unitModels,scenarios,recordEvidence,storyData,copyProfile,utilityProfile,utilityTargetData,lineDamageData,roleProfileData]) => {
         if (destroyed) return;
-        historicalRecords=history?.schemaVersion===1&&Array.isArray(history.records)&&history.records.length?history:null;
         bruleeCopy=copyProfile;utilityCombat=utilityProfile;
         utilityTargetsProfile=utilityTargetData;lineDamageProfile=lineDamageData;roleProfile=roleProfileData?.schemaVersion===1?roleProfileData:null;
-        loading = false; combat = data; mechanics=rules;if(!publicRecordsData||publicRecordsData.catalogMapHash!==records.catalogMapHash){publicRecordsData=records;publicRecordsRevision=null;localRecordsData=null;localRecordsRevision=null;clearRecords=records;activeRecordsRevision=null;baseRecordIds=(records.records||[]).map(record=>record.id);}rewardData=rewards; randomDrops=drops; combatValidation={unitModels,scenarios,recordEvidence};storyRankings=storyData; failed = false; signature = "";startRecordPolling();schedule(true);
+        loading = false; combat = data; mechanics=rules;rewardData=rewards; randomDrops=drops; combatValidation={unitModels,scenarios,recordEvidence};storyRankings=storyData; failed = false; signature = "";schedule(true);
       }).catch(() => {
         if (destroyed) return;
         loading = false; failed = true; pending = null; result = null;
@@ -513,12 +399,12 @@
         const action=connected()?root.OrdNightmarePanel.progressionAction?.(state.catalog,state.snapshot,state.counts)??null:null;
         const priorityChanged=priorityAction?.title!==action?.title||priorityAction?.detail!==action?.detail;
         priorityAction=action;
-        startRecordPolling();if(!applyRecordUpdate())schedule(false);if(changed||priorityChanged)show();else publishOverlay();
+        schedule(false);if(changed||priorityChanged)show();else publishOverlay();
       },
       setExpanded:open => panel.setExpanded(open),
       getCraftContext() {
         const early=result?.phase==="early_story"&&Array.isArray(result.earlyStory?.candidates);
-        if(!connected()||(!result?.targetDeck&&!early)||recordUpdateInFlight||pendingRecordsSnapshot&&!state?.craftRunning||(busy||pending)&&blockingRecompute||failed)return null;
+        if(!connected()||(!result?.targetDeck&&!early)||(busy||pending)&&blockingRecompute||failed)return null;
         const automaticProtectedCounts={};
         const advanced=new Set(["초월","불멸","영원","제한","신비","왜곡","변화","세라핌"]);
         for(const unit of state.catalog.units||[])if(unit.playable===true&&advanced.has(unit.tier)&&(state.counts.get(unit.rawcode)||0)>0)automaticProtectedCounts[unit.rawcode]=1;
@@ -527,8 +413,8 @@
         for(const goal of early?[]:result.targetDeck.goals||[]){const count=Math.min(Number(goal.count)||1,state.counts.get(goal.rawcode)||0);if(count>0)automaticProtectedCounts[goal.rawcode]=Math.max(automaticProtectedCounts[goal.rawcode]||0,count);}
         return {deckId:early?"early-story":result.targetDeck.id,automaticProtectedCounts,explicitProtectedCounts:{...(state.protectedCounts||{})}};
       },
-      destroy() { destroyed = true;overlayBridge?.removeEventListener?.("message",onOverlayAction);publishOverlay(); clearInterval(staleTimer);if(recordPollTimer)clearInterval(recordPollTimer);recordFetchAbort?.abort();pendingRecordsSnapshot=null;if (timer) clearTimeout(timer); stopWorker(); panel.destroy(); }
+      destroy() { destroyed = true;overlayBridge?.removeEventListener?.("message",onOverlayAction);publishOverlay(); clearInterval(staleTimer);if (timer) clearTimeout(timer); stopWorker(); panel.destroy(); }
     };
   }
-  root.OrdNightmareIntegration = {create,validNativeRecord,mergeLocalRecords,configureCombatInventory,combatInventory};
+  root.OrdNightmareIntegration = {create,configureCombatInventory,combatInventory};
 })(globalThis);
