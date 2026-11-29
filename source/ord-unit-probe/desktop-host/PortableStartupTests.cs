@@ -122,6 +122,15 @@ internal static class PortableStartupTests
                 finally { _ = LocalFree(memory); }
             }
         });
+        Test("서버 출력 로그는 한도를 넘을 때만 이전 파일 하나로 넘김", () =>
+        {
+            var logs = Path.Combine(fixture, "log-rotation"); Directory.CreateDirectory(logs);
+            var log = Path.Combine(logs, "counter-server.log"); var previous = Path.Combine(logs, "counter-server.previous.log");
+            File.WriteAllText(log, new string('a', 10)); NativeServerHandle.RotateServerLog(log, 16);
+            Require(File.Exists(log) && !File.Exists(previous));
+            File.WriteAllText(log, new string('b', 32)); File.WriteAllText(previous, "old"); NativeServerHandle.RotateServerLog(log, 16);
+            Require(!File.Exists(log) && File.ReadAllText(previous) == new string('b', 32));
+        });
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         File.WriteAllText(output, JsonSerializer.Serialize(new { passed = tests.Count - failed, total = tests.Count, failed, tests,
             scope = "Mocked startup lifecycle and native argument parsing only. No game input, existing process termination, UI or localhost access." },

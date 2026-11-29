@@ -13,8 +13,11 @@ static class LiveCounterServer
 {
     internal sealed record Publication(long Sequence, string Json);
 
+    // 상태 변화 기록(.jsonl)은 한도를 넘으면 이전 파일 하나(.previous.jsonl)만 남기고 새로 시작한다.
+    internal const long DefaultJournalMaximumBytes = 32L * 1024 * 1024;
+
     internal sealed class PublicationSink(string? outputPath, JsonSerializerOptions pretty, JsonSerializerOptions compact,
-        Action<Exception, string>? warning = null, GameRunRecorder? runRecorder = null)
+        Action<Exception, string>? warning = null, GameRunRecorder? runRecorder = null, long journalMaximumBytes = DefaultJournalMaximumBytes)
     {
         private Publication current = new(0, "{\"status\":\"connecting\"}");
         private readonly CraftSnapshotSignal snapshotSignal = new();
@@ -72,7 +75,11 @@ static class LiveCounterServer
             if (semantic == lastRecordedState) return;
             try
             {
-                await File.AppendAllTextAsync(outputPath + ".jsonl", publication.Json + "\n", Encoding.UTF8, cancel);
+                var journal = outputPath + ".jsonl";
+                var line = publication.Json + "\n";
+                if (File.Exists(journal) && new FileInfo(journal).Length + Encoding.UTF8.GetByteCount(line) > journalMaximumBytes)
+                    File.Move(journal, outputPath + ".previous.jsonl", true);
+                await File.AppendAllTextAsync(journal, line, Encoding.UTF8, cancel);
                 lastRecordedState = semantic;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)

@@ -10,6 +10,7 @@ static class FilePublicationTests
         await WithFiles(VerifyLockedSnapshot);
         await WithFiles(VerifyLockedTemporary);
         await WithFiles(VerifyLockedJournal);
+        await WithFiles(VerifyJournalRotation);
         await WithFiles(VerifyProgressionJournal);
         await WithFiles(VerifyEvolutionJournal);
         await WithFiles(VerifyRunDirectory);
@@ -18,7 +19,7 @@ static class FilePublicationTests
         await Publish(memoryOnly, 2, 5);
         Check(memoryOnly.Current.Sequence == 2 && Count(memoryOnly.Current.Json) == 5,
             "memory-only publication remains current without output files");
-        Console.WriteLine("PASS: file publication 7/7 cases; round/outcome/evolution changes are journaled without per-kill churn, and locked files recover.");
+        Console.WriteLine("PASS: file publication 8/8 cases; round/outcome/evolution changes are journaled without per-kill churn, and locked files recover.");
     }
 
     private static async Task VerifyLockedSnapshot(string path)
@@ -57,6 +58,20 @@ static class FilePublicationTests
         }
         await Publish(sink, 2, 4);
         Check(Count(File.ReadAllText(path)) == 4, "temporary-file publication retries even when semantic counts are unchanged");
+    }
+
+    private static async Task VerifyJournalRotation(string path)
+    {
+        const long limit = 400;
+        var sink = new LiveCounterServer.PublicationSink(path, new JsonSerializerOptions { WriteIndented = true }, new JsonSerializerOptions(),
+            journalMaximumBytes: limit);
+        for (var count = 1; count <= 6; count++) await Publish(sink, count, count);
+        var current = File.ReadAllLines(path + ".jsonl");
+        var previous = File.ReadAllLines(path + ".previous.jsonl");
+        Check(new FileInfo(path + ".jsonl").Length <= limit && current.Length >= 1 && previous.Length >= 1,
+            "an oversized journal moves to one previous file and restarts");
+        Check(Sequence(current[^1]) == 6 && Sequence(previous[^1]) < Sequence(current[0]),
+            "the latest state stays in the current journal after rotation");
     }
 
     private static async Task VerifyLockedJournal(string path)
@@ -172,7 +187,7 @@ static class FilePublicationTests
         try { await test(path); }
         finally
         {
-            foreach (var owned in new[] { path, path + ".tmp", path + ".jsonl" })
+            foreach (var owned in new[] { path, path + ".tmp", path + ".jsonl", path + ".previous.jsonl" })
                 if (File.Exists(owned)) File.Delete(owned);
             Directory.Delete(directory);
         }
