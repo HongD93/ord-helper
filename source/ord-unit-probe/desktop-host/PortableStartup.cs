@@ -230,11 +230,33 @@ internal sealed class NativeServerHandle(IntPtr process, int processId) : Portab
     }
     public override void Dispose() { if (handle != IntPtr.Zero) { _ = CloseHandle(handle); handle = IntPtr.Zero; } }
 
+    // 서버 출력 로그는 실행할 때마다 이어 쓰므로, 한도를 넘으면 이전 파일 하나(.previous.log)만 남기고 새로 시작한다.
+    internal const long MaximumServerLogBytes = 8L * 1024 * 1024;
+    internal static void RotateServerLog(string path, long maximumBytes = MaximumServerLogBytes)
+    {
+        // 다른 프로그램(백신 검사 등)이 파일을 잠깐 잡고 있으면 이동이 실패하므로 짧게 다시 시도하고, 그래도 안 되면 이어 쓴다.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (File.Exists(path) && new FileInfo(path).Length > maximumBytes)
+                    File.Move(path, Path.ChangeExtension(path, ".previous.log"), true);
+                return;
+            }
+            catch (IOException) when (attempt < 2) { Thread.Sleep(100); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+        }
+    }
+
     internal static NativeServerHandle Start(PortableLayout layout)
     {
         var attributes = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), InheritHandle = true };
-        using var stdout = CreateFile(Path.Combine(layout.Logs, "counter-server.log"), 4, 3, ref attributes, 4, 128, IntPtr.Zero);
-        using var stderr = CreateFile(Path.Combine(layout.Logs, "counter-server-error.log"), 4, 3, ref attributes, 4, 128, IntPtr.Zero);
+        var outputLog = Path.Combine(layout.Logs, "counter-server.log");
+        var errorLog = Path.Combine(layout.Logs, "counter-server-error.log");
+        RotateServerLog(outputLog);
+        RotateServerLog(errorLog);
+        using var stdout = CreateFile(outputLog, 4, 3, ref attributes, 4, 128, IntPtr.Zero);
+        using var stderr = CreateFile(errorLog, 4, 3, ref attributes, 4, 128, IntPtr.Zero);
         using var stdin = CreateFile("NUL", 0x80000000, 3, ref attributes, 3, 128, IntPtr.Zero);
         if (stdout.IsInvalid || stderr.IsInvalid || stdin.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
         var startup = new StartupInfo

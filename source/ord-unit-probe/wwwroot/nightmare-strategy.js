@@ -42,19 +42,6 @@
     }return result;
   }
   function normalizeKingPathMode(settings){return Object.prototype.hasOwnProperty.call(settings||{},"kingPathMode")?["off","standard","martial_law"].includes(settings.kingPathMode)?settings.kingPathMode:"off":settings?.includeKingPathDecks===true?"standard":"off";}
-  function validateClearRecords(data,catalog){
-    if(data?.schemaVersion!==1||data.catalogMapHash!==catalog?.map?.sha256||!Array.isArray(data.records)||data.records.length<1||data.records.length>50000)return false;
-    const ids=new Set(),codes=new Set((catalog.units||[]).map(unit=>unit.rawcode));
-    for(const record of data.records){
-      if(typeof record?.id!=="string"||!record.id||record.id.length>120||ids.has(record.id)||!Array.isArray(record.goals)||!Array.isArray(record.entries)||record.goals.length>512||record.entries.length>512)return false;
-      ids.add(record.id);
-      for(const [name,rows]of [["goals",record.goals],["entries",record.entries]])for(const row of rows){
-        if(!Number.isSafeInteger(row?.count)||row.count<1||row.count>1000000)return false;
-        if(name==="goals"||row.rawcode!=null)if(typeof row.rawcode!=="string"||!codes.has(row.rawcode))return false;
-      }
-    }
-    return true;
-  }
   function classifyTranscendence(catalog){
     const heroes=(catalog.units||[]).filter(unit=>unit.playable===true&&unit.tier==="초월"&&/^H[A-Za-z0-9]{3}$/.test(unit.rawcode)).map(unit=>unit.rawcode);
     const slotCosts=Object.fromEntries(heroes.map(code=>[code,1]));
@@ -62,15 +49,9 @@
     if((catalog.units||[]).some(unit=>unit.rawcode==="H0BK"))slotCosts.H0BK=1;
     return {catalogMapHash:catalog.map?.sha256||null,slotCosts,maximum:1,excludedMaterialRawcodes:["h04S"],excludedProxyRawcodes:["H08T"],policy:"final_transcendence_heroes_and_nika_upgrade_one_slot"};
   }
-  function recommendationGroupKey(deck,catalog){
-    const units=new Map((catalog.units||[]).map(unit=>[unit.rawcode,unit])),tiers=new Set(["초월","불멸","영원","제한","신비","왜곡","변화","세라핌"]),excluded=new Set(["h04S","H08T","h076","h04T","h04Y","h05D","h0CA"]);
-    const final=rawcode=>{const unit=units.get(rawcode);return unit?.playable===true&&unit.isSummon!==true&&unit.isSummoned!==true&&!excluded.has(rawcode)&&tiers.has(unit.tier);};
+  function recommendationGroupKey(deck){
     const normalize=rows=>{const counts=new Map();for(const row of rows||[]){const rawcode=typeof row==="string"?row:row?.rawcode,count=typeof row==="string"?1:row?.count;if(typeof rawcode==="string"&&Number.isSafeInteger(count)&&count>0)counts.set(rawcode,Math.max(counts.get(rawcode)||0,count));}return Array.from(counts).sort(([a],[b])=>a.localeCompare(b));};
-    const evidence=deck.sourceEvidence,original=["clear_record","record_support_adaptation"].includes(evidence?.kind)&&Array.isArray(evidence.mapping)&&evidence.mapping.length>0&&Array.isArray(evidence.recordIds)&&evidence.recordIds.length>0&&Array.isArray(evidence.urls)&&evidence.urls.length>0;
-    const finals=original?normalize(evidence.mapping.filter(entry=>final(entry.rawcode)).map(entry=>({...entry,rawcode:Records?.combatCanonicalRawcode?.(catalog,entry.rawcode)??entry.rawcode}))):[];
-    if(!original||!finals.length)return JSON.stringify([deck.mode||deck.direction||"unknown","roster",normalize(deck.goals)]);
-    const mainCodes=new Set(deck.assessment?.coreComposition?.dpsRawcodes||[]),additionalMain=normalize((deck.goals||[]).filter(goal=>mainCodes.has(goal.rawcode)&&["전설","히든"].includes(units.get(goal.rawcode)?.tier)));
-    return JSON.stringify([deck.mode||deck.direction||"unknown","original_final",finals,additionalMain]);
+    return JSON.stringify([deck.mode||deck.direction||"unknown","roster",normalize(deck.goals)]);
   }
   function deduplicateAlternatives(candidates,target,catalog){
     // candidates는 기존 compareFit 순서다. 선택한 목표는 같은 구성 그룹의 대표로 유지한다.
@@ -79,13 +60,14 @@
     return {alternatives,groupCount:seen.size,duplicateCount:Math.max(0,candidates.length-alternatives.length-Number(Boolean(target)))};
   }
   const ally=new Set(["ally","allies","allied","all_allies","team"]),enemy=new Set(["enemy","enemies","all_enemies","boss","boss_enemies","line_enemies"]);
-  function create(catalog,combat,rules,clearRecords,options){
-    if(clearRecords&&!Array.isArray(clearRecords.records)&&clearRecords.recipeGraph){options=clearRecords;clearRecords=null;}
+  // 네 번째 인자는 예전 클리어 기록 자리다. 기록 덱을 쓰지 않으므로 무시한다.
+  function create(catalog,combat,rules,unusedRecords,options){
+    if(unusedRecords&&!Array.isArray(unusedRecords.records)&&unusedRecords.recipeGraph)options=unusedRecords;
     combat=combat||{};rules=rules||{};options=options||{};
     const recordOnly=options.recordOnly===true;
-    const historicalRosterOnly=recordOnly&&Records?.historicalProjection(clearRecords,catalog)===true;
+    // 현재 맵의 전투 자료가 없으면 조합 구성만으로 추천한다(역할 자료가 현재 맵과 맞을 때).
+    const compositionOnly=recordOnly&&combat.map?.sha256!==catalog.map?.sha256&&options.roleRecommendations===true&&options.roleProfile?.catalogMapHash===catalog.map?.sha256;
     const targetMapVersion=String(catalog.map?.version||"").match(/^\d+\.\d{3}/)?.[0]||"2.323";
-    const minRecordVersion=recordOnly?"2.321":options.minRecordVersion||null;
     const units=new Map((catalog.units||[]).map(u=>[u.rawcode,u])),mysterious=code=>units.get(code)?.tier==="신비";
     const canonicalGoal=rawcode=>Records?.combatCanonicalRawcode(catalog,rawcode)??rawcode;
     // 2.331[C]의 콰트로 누적 카운트 대상은 KING 조건이 붙은 생산 결과와 일치한다.
@@ -107,7 +89,6 @@
     const graph={...baseGraph};for(const method of ["analyze","plan","planDeck"])if(typeof baseGraph[method]==="function")graph[method]=(...args)=>(includeMysteriousDecks?baseGraph:ordinaryGraph)[method](...args);
     const brulee=Brulee?.create(catalog,options.bruleeCopy,{recipeGraph:graph});
     const mysteryRows=rows=>(rows||[]).some(row=>[typeof row==="string"?row:row?.rawcode,...(Array.isArray(row?.candidateRawcodes)?row.candidateRawcodes:[])].some(mysterious));
-    const recommendationRecordData=data=>!data||includeMysteriousDecks?data:{...data,records:(data.records||[]).filter(record=>!mysteryRows(record.goals)&&!mysteryRows(record.entries)&&!mysteryRows(record.goalProjection?.excluded))};
     // 2.331 신비 유닛은 조합식에 들어가는 랜덤전용 유닛을 이미 가졌을 때만 추천한다(예: 요츠바 없이 타츠마키를 추천하지 않는다).
     // 랜덤전용 재료가 없는 다른 조합식(타츠마키의 아이템 조합 등)은 이 판단에 쓰지 않는다. 역할 추천·보강·기록 덱이 같은 확인을 쓴다.
     const randomOnlyUnits=new Set((catalog.tiers||[]).filter(tier=>String(tier.label||tier.id)==="랜덤전용").flatMap(tier=>tier.unitRawcodes||[]));
@@ -129,9 +110,8 @@
       return true;
     }
     const requiredOwnedMaterialsAvailable=catalog.map?.sha256===classic2331Hash?(goals,stock,protectedCounts)=>rayleighAvailable(goals,stock,protectedCounts)&&mysteryRandomAvailable(goals,stock):null;
-    const makeRecordProvider=data=>data&&Records?Records.create(catalog,combat,recommendationRecordData(data),{recipeGraph:graph,recordOnly,minRecordVersion,generateAlternatives:!recordOnly,handFitAdvisor,requiredOwnedMaterialsAvailable,hasQuattroGoals}):null;
     const handFitAdvisor=options.handFitRecommendations===true&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
-    const earlyStoryAdvisor=options.earlyStoryRecommendations===true&&EarlyStory?EarlyStory.create(catalog,combat,options.storyRankings,{recipeGraph:graph,materialOnly:historicalRosterOnly}):null;
+    const earlyStoryAdvisor=options.earlyStoryRecommendations===true&&EarlyStory?EarlyStory.create(catalog,combat,options.storyRankings,{recipeGraph:graph,materialOnly:compositionOnly}):null;
     let earlyStorySnapshot=null,earlyStoryAdvancedSeen=false;
     const utility=options.utilityCombat, utilityOnly=Boolean(utility?.schemaVersion===1&&utility.scope==="native_support_references"&&
       catalog.map?.scriptSha256&&utility.map?.scriptSha256===catalog.map.scriptSha256&&utility.map.sha256===catalog.map.sha256&&
@@ -144,14 +124,11 @@
       const roles=new Set(coreCodes.map(code=>catalog.damageDirectionHints?.[code]).filter(role=>role==="physical"||role==="magic"));
       return roles.size===2?"hybrid":roles.values().next().value||"unknown";
     }
-    const supportAdapter=recordOnly&&(options.supportAdaptation===true||supportCombat===utility)&&SupportAdaptation?SupportAdaptation.create(catalog,supportCombat,{recipeGraph:graph,unitModels:options.combatValidation?.unitModels,utilityTargets,lineDamage,
-      utilityDirection:template=>utilityDirection(template.direction,template.coreRawcodes||[])}):null;
-    const recommendationPolicy=recordOnly?(supportAdapter?"clear_records_with_hand_adapted_support":"original_clear_records_only"):"records_and_native_profiles";
+    const recommendationPolicy=recordOnly?"role_targets":"native_profiles";
     const recipes=new Map((catalog.recipes||[]).map(r=>[String(r.id),r]));
     const profiles=combat.units||{},curated=combat.curatedStrategyProfiles||{},strategyUnits=curated.units||{};
     const fallbackTemplates=Array.isArray(curated.deckTemplates)?curated.deckTemplates:[];
-    let recordProvider=makeRecordProvider(clearRecords),recordProviderMysteriousPolicy=false,lastIncludeMysteriousDecks=null,lastIncludeQuattroMission=null;
-    let pendingClearRecords=null,recordDataRevision=null,kingRecordProvider=null,kingRecordProviderData=null;
+    let lastIncludeMysteriousDecks=null,lastIncludeQuattroMission=null;
     const combatVerifier=CombatVerifier&&options.combatValidation?CombatVerifier.create(catalog,{...options.combatValidation,nativeCombat:combat}):null;
     const nativeManaUsage=CombatVerifier?.createNativeManaUsage?.(catalog,combat)||(()=>({usesManaSkills:null,status:"unknown",declarations:[]}));
     // 원문에서 수명·제거가 확인된 소환체는 실제 제작 목표나 보호 유닛으로 보지 않는다.
@@ -175,6 +152,9 @@
     // 보유 패 기준 역할 추천(2026-11-28): 클리어 기록 덱 대신 주딜과 역할 유닛 목표를 만든다(콰트로 미션도 같은 계산, 2026-11-29).
     // 조합 비용은 패 적합 모듈의 UNIT 원가에서 지금 패가 덮는 조상 재료 원가를 뺀 값이다(덱 사전 점수와 같은 기준).
     const roleAdvisor=options.roleRecommendations===true&&RoleAdvisor?RoleAdvisor.create(options.roleProfile,catalog):null;
+    // 특강 표식(예: 시키의 함대)은 스킬로 잠깐 나타났다 사라지므로, 이번 판에서 한 번이라도 보면 판이 끝날 때까지 가진 것으로 역할 추천에 넘긴다.
+    const traitMarkers=(Array.isArray(options.roleProfile?.traitDirections)?options.roleProfile.traitDirections:[]).map(row=>row?.markerRawcode).filter(code=>typeof code==="string");
+    const seenTraitMarkers=new Set();
     const roleCost=roleAdvisor&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
     const roleElders={warcury:"워큐리",saturn:"새턴",nasujuro:"나스쥬로"};
     function roleRemainingCost(code,inventory){
@@ -185,6 +165,7 @@
     }
     function roleTemplates(inventory,settings){
       if(!roleAdvisor||typeof roleCost?.valueOf!=="function")return [];
+      const roleCounts=new Map(inventory);for(const marker of seenTraitMarkers)if(!((roleCounts.get(marker)||0)>0))roleCounts.set(marker,1);
       const allowed=settings.supportedRecipeIds==null?null:new Set(Array.from(settings.supportedRecipeIds,String));
       // 특수 조건(SPEC: 모건·폭시·블고리 등 특수 유닛)으로만 만드는 유닛은 조건을 채울 수 있는지 알 수 없어 새로 만들 후보에서 뺀다(보유하면 후보).
       const freeRecipe=recipe=>!(recipe.ingredients||[]).some(item=>String(item?.type).toUpperCase()==="SPEC");
@@ -224,7 +205,7 @@
       const quattroCode=code=>quattroResults.has(canonicalGoal(code));
       const quattroOwned=settings.includeQuattroMission===true?Array.from(inventory).filter(([code,count])=>count>0&&quattroCode(code)).reduce((sum,[,count])=>sum+count,0):null;
       const quattroActive=quattroOwned!==null&&quattroOwned<4;
-      const step=roleAdvisor.nextStep({counts:inventory,candidates:quattroActive?candidates.filter(row=>quattroCode(row.rawcode)):candidates,elder,upperLimit,limitedGroups:groups,poolSize:7,
+      const step=roleAdvisor.nextStep({counts:roleCounts,candidates:quattroActive?candidates.filter(row=>quattroCode(row.rawcode)):candidates,elder,upperLimit,limitedGroups:groups,poolSize:7,
         ...(quattroActive?{fallbackRole:"quattro"}:{})});
       const nameOf=code=>units.get(code)?.displayName||units.get(code)?.name||code;
       const summary=assessment=>({metrics:assessment.metrics,gaps:assessment.gaps});
@@ -232,7 +213,7 @@
       if(step.phase==="main"){
         // 주딜 후보(가장 빨리 만드는 순서로 최대 3개)를 각각 하나의 목표로 두어 사용자가 고를 수 있게 한다. 지표는 지금 보유 유닛 기준이다.
         return step.mainCandidates.map((row,index)=>{
-          const main=row.rawcode,direction=roleAdvisor.unit(main)?.direction,current=roleAdvisor.assess(inventory,{elder,direction});
+          const main=row.rawcode,direction=roleAdvisor.unit(main)?.direction,current=roleAdvisor.assess(roleCounts,{elder,direction});
           return {id:"role:"+main,name:nameOf(main)+" 주딜",direction:current.direction,coreGoals:[{rawcode:main,count:1}],recordPresenceGoals:true,supportSlots:[],
             sourceEvidence:evidence({phase:"main",main,mains:[main],mainReason:index===0?"fastest":"alternative",direction:current.direction,role:null,picks:[],pool:[],rank:index,current:summary(current),threshold:current.threshold})};
         });
@@ -248,7 +229,6 @@
     const nativeMap=Boolean(hash&&hash===combat.map?.sha256),rulesMap=Boolean(hash&&hash===rules.map?.sha256);
     const resolved=new Map(),goalContexts=new Map();let selectedId=null,session=null,firstInvestmentRawcode=null,progressCache=new Map();
     let lastRecommendation=null,lastRecommendationKey=null,feasibilityEvidenceContext=null;const feasibilityEvidence=new Map();
-    let supportAdaptationCache=null,lastSelectedSupportBase=null;
     let lastKnownRecipeConditions=new Map(),pendingRecipeConditionReplan=false,feasibilityPlanner=null,feasibilityDeadline=Infinity;
     let activeRewardBudget=null,lastConfirmedRewardBudget=null,pendingRewardBudgetReplan=false,budgetPlanner=null;
     let lastRandomHistoryFacts=null,pendingRandomHistoryReplan=false;const randomRoutes=new Map();
@@ -367,9 +347,8 @@
       }
       const fixedGoals=Array.from(goals.values()).map(g=>({...g,slots:g.slots.slice()})),prunedIntermediateLegends=[],prunedIntermediateHiddenSeeds=[];
       for(const goal of fixedGoals){
-        // 실클리어 원본에 함께 등록된 보조 유닛은 상위의 재료라는 이유로 삭제하지 않는다.
-        // 역할 추천 유닛도 상위의 재료라는 이유로 지우지 않는다(역할을 채우려고 고른 최종 유닛이다).
-        if(recordOnly&&["clear_record","record_support_adaptation"].includes(template.sourceEvidence?.kind)||template.sourceEvidence?.kind==="role_recommendation")continue;
+        // 역할 추천 유닛은 상위의 재료라는 이유로 지우지 않는다(역할을 채우려고 고른 최종 유닛이다).
+        if(template.sourceEvidence?.kind==="role_recommendation")continue;
         const seedHidden=goal.rawcode===firstInvestmentRawcode&&units.get(goal.rawcode)?.tier==="히든";
         if(units.get(goal.rawcode)?.tier!=="전설"&&!seedHidden)continue;
         // 명시적인 native 지원 슬롯은 상위 제작분과 별개로 끝까지 남기는 추가 수량이다.
@@ -1149,7 +1128,7 @@
       const requestedIncludeMysteriousDecks=settings.includeMysteriousDecks===true;
       includeMysteriousDecks=holdPreferences&&lastIncludeMysteriousDecks!==null?lastIncludeMysteriousDecks:requestedIncludeMysteriousDecks;
       const mysteriousPreferenceChanged=lastIncludeMysteriousDecks!==null&&lastIncludeMysteriousDecks!==includeMysteriousDecks;
-      if(mysteriousPreferenceChanged){resolved.clear();goalContexts.clear();supportAdaptationCache=null;lastSelectedSupportBase=null;earlyStorySnapshot=null;budgetPlanner=null;selectedId=null;lastSelectedTemplate=null;suppressedPreferredId=null;}
+      if(mysteriousPreferenceChanged){resolved.clear();goalContexts.clear();earlyStorySnapshot=null;budgetPlanner=null;selectedId=null;lastSelectedTemplate=null;suppressedPreferredId=null;}
       lastIncludeMysteriousDecks=includeMysteriousDecks;
       settings={...settings,kingPathMode,includeKingPathDecks,includeMysteriousDecks,includeQuattroMission,recipeConditions:{...(settings.recipeConditions||{}),special:Graph.normalizeRecipeSpecial(settings.recipeConditions?.special,settings.localPlayer,hash)}};
       progressCache=new Map();releasedOwnIntermediateRawcodes=[];
@@ -1167,8 +1146,8 @@
       const evidenceSettings={...settings};for(const key of ["wood","gold","preferredDeckId","manualDeckChoiceRevision","maxMilliseconds"])delete evidenceSettings[key];
       feasibilityEvidenceContext=semanticKey([inventory,evidenceSettings]);
       const identity=settings.sessionIdentity||settings.sessionId||null;
-      if(identity&&identity!==session){earlyStorySnapshot=null;earlyStoryAdvancedSeen=false;}
-      if(identity&&identity!==session){supportAdaptationCache=null;lastSelectedSupportBase=null;}
+      if(identity&&identity!==session){earlyStorySnapshot=null;earlyStoryAdvancedSeen=false;seenTraitMarkers.clear();}
+      for(const marker of traitMarkers)if((inventory.get(marker)||0)>0)seenTraitMarkers.add(marker);
       if(identity&&identity!==session){lastConfirmedCombatScenario=null;pendingCombatScenarioReplan=false;lastIncludeKingPathDecks=null;lastKingPathMode=null;pendingKingPathPreferenceReplan=false;pendingKingPathTargetSelection=false;observedKingTopLowerBound=0;}
       if(identity&&identity!==session){lastConfirmedItems=null;pendingItemReplan=false;pendingFirstInvestmentReplan=false;previousPermanentStock=null;pendingStockRecompare=false;lastConfirmedRewardBudget=null;pendingRewardBudgetReplan=false;lastRandomHistoryFacts=null;pendingRandomHistoryReplan=false;lastKnownRecipeConditions=new Map();pendingRecipeConditionReplan=false;resolved.clear();goalContexts.clear();selectedId=null;session=identity;firstInvestmentRawcode=null;previousUpper=null;upperAnchors=new Map();ownUpperIntermediates=new Map();deferredUpper=new Map();wasCraftRunning=false;lastCraftTarget=null;ownExpectedResults=new Set();lastManualRevision=null;lastPreferredId=null;suppressedPreferredId=null;rebaseRevision=0;rebaseInfo=null;lastSelectedTemplate=null;lastIdleDirection=null;}
       const permanentStock=counts==null?null:Array.from(inventory).filter(([code,count])=>count>0&&(units.get(code)?.playable===true||inventoryWispRawcodes.has(code))&&units.get(code)?.isSummon!==true&&!excludedSummons.has(code)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([code,count])=>code+":"+count).join("|");
@@ -1196,13 +1175,6 @@
       const actualKingPathMode=nativeModeReason==="martial_law_forbids_top_crafts"?"martial_law":["king_navigation_and_owned_top_marker","historical_top_counter_not_directly_read"].includes(nativeModeReason)?"standard":null;
       const entryKnownBlocked=includeKingPathDecks&&actualKingPathMode!==kingPathMode&&(actualKingPathMode!==null||observedKingTopLowerBound>=(kingPathMode==="martial_law"?1:2));
       settings.kingPathEntryCompatibility={status:!includeKingPathDecks?"not_selected":actualKingPathMode===kingPathMode?"confirmed":entryKnownBlocked?"blocked":"conditional",actualMode:actualKingPathMode,nativeReason:nativeModeReason,observedHistoricalTopLowerBound:observedKingTopLowerBound,historicalCountVerified:false,selectionLimit:kingPathMode==="martial_law"?0:kingPathMode==="standard"?1:null,modeEvidenceMapMatched:modeEvidenceValid};
-      let recordsChanged=false;
-      if(pendingClearRecords&&!craftRunning){
-        recordProvider=pendingClearRecords.provider;recordProviderMysteriousPolicy=pendingClearRecords.includeMysteriousDecks;clearRecords=pendingClearRecords.data;recordDataRevision=pendingClearRecords.revision;pendingClearRecords=null;recordsChanged=true;
-        for(const cache of [resolved,goalContexts,randomRoutes])for(const id of cache.keys())if(String(id).startsWith("record-"))cache.delete(id);
-      }
-      if(recordProviderMysteriousPolicy!==includeMysteriousDecks){recordProvider=makeRecordProvider(clearRecords);recordProviderMysteriousPolicy=includeMysteriousDecks;kingRecordProviderData=null;}
-      const recordsRecompare=recordsChanged&&(settings.manualDeckChoice===false||!settings.preferredDeckId);
       const randomHistory=RandomForecast?.normalizeHistory(settings.randomHistory,{mapHash:hash,localPlayer:settings.localPlayer});
       const randomFacts=randomHistory?.status==="confirmed"?JSON.stringify({drawCount:randomHistory.drawCount,correctionInterval:randomHistory.correctionInterval,commonAcquiredCounts:randomHistory.commonAcquiredCounts}):null;
       const randomHistoryChanged=randomFacts!==null&&(lastRandomHistoryFacts!==null?randomFacts!==lastRandomHistoryFacts:Boolean(selectedId));
@@ -1316,7 +1288,7 @@
           const materialOnlyFallback=earlyStoryAdvisor.materialOnly&&!earlyStoryAdvisor.storyRanking;
           legalRows.sort((a,b)=>(materialOnlyFallback?readyOrder(a,b):0)||percent(b)-percent(a)||ratio(b)-ratio(a)||readyOrder(a,b)||unitGap(a)-unitGap(b)||((actions.get(a.rawcode)?.choiceWisps??a.progress?.choiceWispNeeded??Infinity)-(actions.get(b.rawcode)?.choiceWisps??b.progress?.choiceWispNeeded??Infinity))||woodGap(a)-woodGap(b)||(a.storyRank??Infinity)-(b.storyRank??Infinity)||a.rawcode.localeCompare(b.rawcode));
           const top=legalRows.slice(0,3),topCodes=new Set(top.map(row=>row.rawcode));for(const id of ids)if(!topCodes.has(id.slice("early-story:".length)))goalContexts.delete(id);
-          if(top.length||earlyStoryAdvisor.candidateCount>0){const targets=top.map(row=>actions.get(row.rawcode)),best=targets.find(target=>target.available===true);selectedId=null;lastSelectedTemplate=null;lastSelectedSupportBase=null;
+          if(top.length||earlyStoryAdvisor.candidateCount>0){const targets=top.map(row=>actions.get(row.rawcode)),best=targets.find(target=>target.available===true);selectedId=null;lastSelectedTemplate=null;
             // 첫 전설·히든을 아직 끝까지 만들 수 없으면, 앞 후보부터 그 조합식에 들어가는 희귀 재료 중 지금 만들 수 있는 것을 다음 자동 조합으로 둔다(오버레이에서 희귀 단위로 조합, 사용자 지정).
             let rareStep=null;
             if(!best)for(const row of top){
@@ -1345,22 +1317,11 @@
       }
       if(!nativeMap)warnings.push("전투 프로필과 현재 맵의 일치를 확인하지 못했습니다.");
       if(!rulesMap)warnings.push("난이도 규칙과 현재 맵의 일치를 확인하지 못했습니다.");
-      const requestedBase=supportAdapter&&typeof settings.preferredDeckId==="string"&&settings.preferredDeckId.includes("--support-")?settings.preferredDeckId.split("--support-")[0]:null;
-      const sourceSelection=requestedBase?{...settings,preferredDeckId:requestedBase}:lastSelectedTemplate?.sourceEvidence?.kind==="record_support_adaptation"&&(!settings.preferredDeckId||settings.preferredDeckId===lastSelectedTemplate.id)?{...settings,preferredDeckId:lastSelectedTemplate.sourceEvidence.baseTemplateId}:settings;
-      let recordSet=recordProvider?.templates(inventory,sourceSelection);
-      if(includeKingPathDecks&&recordProvider&&clearRecords&&(pendingKingPathTargetSelection||settings.manualDeckChoice===false||!settings.preferredDeckId)){
-        if(kingRecordProviderData!==clearRecords){kingRecordProviderData=clearRecords;const data=recommendationRecordData(clearRecords);kingRecordProvider=Records.create(catalog,combat,{...data,records:(data.records||[]).filter(record=>[...(record.goals||[]),...(record.entries||[])].some(entry=>entry.rawcode==="h0C8"))},{recipeGraph:graph,recordOnly,minRecordVersion,generateAlternatives:!recordOnly,handFitAdvisor,requiredOwnedMaterialsAvailable});}
-        const supplement=kingRecordProvider.templates(inventory,{...sourceSelection,preferredDeckId:null}),seen=new Set((recordSet?.templates||[]).map(template=>template.id)),extra=supplement.templates.filter(template=>!seen.has(template.id));
-        if(extra.length)recordSet={...recordSet,templates:[...(recordSet?.templates||[]),...extra],preselection:{...recordSet?.preselection,kingPathSupplementCount:extra.length,kingPathSupplementTruncated:supplement.preselection?.truncated===true}};
-      }
-      const usingRecords=Boolean([...(recordSet?.templates||[]),...(recordSet?.missingRandomTemplates||[])].some(t=>(settings.direction==null||settings.direction==="all"||settings.direction===t.direction)&&(includeKingPathDecks||!kingPathDependent(resolve(t,inventory,settings),t))));
-      let templates=recordOnly?(recordSet?.templates||[]).filter(template=>Records?.originalClearTemplate?.(template,catalog)===true):usingRecords?[...recordSet.templates,...(recordSet.alternatives||[])]:fallbackTemplates;
-      let missingRandomBases=(recordSet?.missingRandomTemplates||[]).filter(template=>Records?.originalClearTemplate?.(template,catalog)===true&&
-        (includeKingPathDecks||!kingPathDependent(resolve(template,inventory,settings),template))&&(includeMysteriousDecks||!mysteriousDependent(template)));
+      // 앱(recordOnly)은 역할 목표 덱만 쓴다. 그 밖에는 전투 자료에 정리된 덱을 쓴다.
+      let templates=recordOnly?[]:fallbackTemplates;
       if(!includeKingPathDecks)templates=templates.filter(template=>!kingPathDependent(resolve(template,inventory,settings),template));
       if(!includeMysteriousDecks)templates=templates.filter(template=>!mysteriousDependent(template));
       const completeFallbackIds=new Set();
-      if(!recordOnly&&usingRecords){const ids=new Set(templates.map(template=>template.id));for(const template of fallbackTemplates)if((includeMysteriousDecks||!mysteriousDependent(template))&&!ids.has(template.id)&&assessment(template,resolve(template,inventory,settings),settings).roleCompositionStatus!=="incomplete"){templates.push(template);completeFallbackIds.add(template.id);}}
       if(!recordOnly&&firstInvestmentRawcode&&!upperAnchors.size&&!templates.some(template=>firstInvestmentTargets(resolve(template,inventory,settings)).length)){
         const finalTiers=new Set(["초월","불멸","영원","제한","신비","왜곡","변화","세라핌"]),hiddenSeed=units.get(firstInvestmentRawcode)?.tier==="히든",seedLabel=hiddenSeed?"히든":"전설";
         const descendants=Array.from(units.values()).filter(unit=>(includeMysteriousDecks||!mysterious(unit.rawcode))&&unit.playable===true&&(finalTiers.has(unit.tier)||hiddenSeed&&unit.rawcode===firstInvestmentRawcode)&&native(unit.rawcode)&&
@@ -1389,11 +1350,11 @@
         templates=[...templates,...variants];
       }
       if(!includeMysteriousDecks)templates=templates.filter(template=>!mysteriousDependent(template));
-      // 역할 추천이 켜져 있으면 클리어 기록 덱 대신 역할 목표 덱을 쓴다(콰트로 미션 포함). 역할 목표를 만들지 못하면 기존 덱을 그대로 둔다.
+      // 역할 추천이 켜져 있으면 역할 목표 덱을 쓴다(콰트로 미션 포함).
       const roleDecks=roleTemplates(inventory,settings);
-      if(roleDecks.length){templates=roleDecks;missingRandomBases=[];}
+      if(roleDecks.length)templates=roleDecks;
       const holdingQuattroDeck=includeQuattroMission&&craftRunning&&lastSelectedTemplate?.id===selectedId;
-      if(!nativeMap&&!historicalRosterOnly||counts==null||!templates.length&&!(supportAdapter&&missingRandomBases.length)&&!holdingQuattroDeck||typeof graph.planDeck!=="function"){
+      if(!nativeMap&&!compositionOnly||counts==null||!templates.length&&!holdingQuattroDeck||typeof graph.planDeck!=="function"){
         const reinforcements=(nativeMap||supportCombat===utility)&&counts!=null&&typeof graph.planDeck==="function"?reinforcementAdvisor?.recommend(inventory,{...settings,rewardBudget:activeRewardBudget},{}):null;
         return {schemaVersion:1,recommendationPolicy,targetDeck:null,craftTargets:[],order:[],selectedDeckId:null,alternatives:[],...(reinforcements?{reinforcements}:{}),warnings:[...warnings,"전체 목표 구성 자료를 확인하지 못했습니다."],canConfirmClear:false,searchComplete:false,evaluatedDeckCount:0,eligibleDeckCount:0};
       }
@@ -1432,38 +1393,8 @@
           ownedTemplates.push(variant);opportunity.templateIds.push(id);
         }
       }
-      const adaptationOriginals=unique([...templates,...missingRandomBases]);
-      const adaptationBases=new Map(adaptationOriginals.map(template=>[template.id,template]));
       const handPreselectionCache=new Map(),handPreselection=template=>{if(!handFitAdvisor)return null;if(!handPreselectionCache.has(template.id)){const roster=resolve(template,inventory,settings);handPreselectionCache.set(template.id,handFitAdvisor.preselectionScore({...template,goals:roster.fixedGoals||roster.goals},inventory,settings));}const score=handPreselectionCache.get(template.id);return finite(score)&&score>=0?score:null;};
-      const supportSearch={enabled:Boolean(supportAdapter),bounded:Boolean(supportAdapter),evaluatedBases:0,generated:0,truncated:false,
-        missingRandomBases:missingRandomBases.length,unfilledRandomSupport:[],randomSupportSuggestions:[]};
-      let adaptedTemplates=[];
-      if(supportAdapter&&!craftRunning){
-        const supportFit=template=>{const roster=resolve(template,inventory,settings);return {upper:upperInvestment(roster).sourceGoalMatches,first:firstInvestmentTargets(roster).length,owned:roster.fixedGoals.filter(goal=>(inventory.get(goal.rawcode)||0)>=goal.count).length};};
-        const fits=new Map(adaptationOriginals.map(template=>[template.id,supportFit(template)]));
-        const supportPrefix=(a,b)=>fits.get(b.id).upper-fits.get(a.id).upper||Number(fits.get(b.id).first>0)-Number(fits.get(a.id).first>0);
-        let originals=adaptationOriginals.slice().sort((a,b)=>supportPrefix(a,b)||fits.get(b.id).owned-fits.get(a.id).owned||a.id.localeCompare(b.id));
-        if(handFitAdvisor)originals=rerankKnown(originals,supportPrefix,handPreselection,(a,b)=>b-a);
-        const preferredBase=requestedBase||lastSelectedTemplate?.sourceEvidence?.baseTemplateId||settings.preferredDeckId;
-        const bases=unique([adaptationBases.get(preferredBase),...originals].filter(Boolean)).slice(0,12);
-        const conditionFacts={status:settings.recipeConditions.status,localPlayer:settings.recipeConditions.localPlayer,unitBans:Object.entries(settings.recipeConditions.unitBans||{}).sort(([a],[b])=>a.localeCompare(b)),king:settings.recipeConditions.king?.status,nikaEnhancement:specialFacts.nikaEnhancement,special:Object.fromEntries(["status","localPlayer","distortionWoodSurcharge","distortionWoodIncrement","transformationCount","skillPoints","round"].map(key=>[key,settings.recipeConditions.special?.[key]]))};
-        const itemFacts={status:settings.items?.status,localPlayer:settings.items?.localPlayer,counts:settings.items?.counts,readOnly:settings.items?.source?.readOnly};
-        const signature=JSON.stringify([identity,recordDataRevision,bases.map(template=>template.id),permanentStock,settings.wood,settings.gold,Array.from(settings.supportedRecipeIds).sort(),itemFacts,conditionFacts,settings.localPlayer,includeKingPathDecks,includeMysteriousDecks,settings.supportCandidateRawcodes,settings.supportCandidateScores]);
-        if(supportAdaptationCache?.signature===signature){adaptedTemplates=supportAdaptationCache.templates;Object.assign(supportSearch,supportAdaptationCache.search,{cached:true});}
-        else{
-          for(const base of bases){
-            if(adaptedTemplates.length>=24){supportSearch.truncated=true;break;}
-            const adapted=supportAdapter.adapt(base,inventory,{...settings,supportMaxVariants:Math.min(4,24-adaptedTemplates.length)});
-            supportSearch.evaluatedBases++;supportSearch.truncated||=adapted.search?.limitReached===true||adapted.search?.bounded===true;
-            if(adapted.randomSupportNeeds?.length)supportSearch.unfilledRandomSupport.push({baseTemplateId:base.id,requirements:adapted.randomSupportNeeds});
-            if(adapted.randomSupportSuggestions?.length)supportSearch.randomSupportSuggestions.push({baseTemplateId:base.id,suggestions:adapted.randomSupportSuggestions});
-            adaptedTemplates.push(...(adapted.templates||[]).filter(template=>Records.originalClearTemplate(base,catalog)&&supportAdapter.isAdaptation(template,base)).slice(0,24-adaptedTemplates.length));
-          }
-          supportSearch.generated=adaptedTemplates.length;supportSearch.truncated||=originals.length>bases.length;
-          supportAdaptationCache={signature,templates:adaptedTemplates,search:{...supportSearch}};
-        }
-      }
-      const allTemplates=[...templates,...adaptedTemplates,...ownedTemplates];
+      const allTemplates=[...templates,...ownedTemplates];
       const kingPathPreferenceRecompare=pendingKingPathPreferenceReplan&&!craftRunning&&(settings.manualDeckChoice===false||!settings.preferredDeckId||pendingKingPathTargetSelection);
       if(!craftRunning)pendingKingPathPreferenceReplan=false;
       const busyTemplate=craftRunning&&lastSelectedTemplate?.id===selectedId?lastSelectedTemplate:null;
@@ -1472,12 +1403,8 @@
         (t.requiredOwnedMaterials||[]).every(x=>(inventory.get(x.rawcode)||0)>=(x.count||1))&&
         (!(t.availableWhen?.ownedAnyRawcodes||[]).length||t.availableWhen.ownedAnyRawcodes.some(c=>(inventory.get(c)||0)>=(t.availableWhen.minimumCount||1)));
       const capacityAllowed=t=>transcendenceState(resolve(t,inventory,settings).goals,inventory).valid;
-      const recordSourceAllowed=template=>{
-        if(!recordOnly||Records?.originalClearTemplate?.(template,catalog)===true||template.sourceEvidence?.kind==="role_recommendation"&&roleAdvisor)return true;
-        const original=adaptationBases.get(template.sourceEvidence?.baseTemplateId)||(template===busyTemplate?lastSelectedSupportBase:null);
-        return Boolean(supportAdapter&&original&&Records.originalClearTemplate(original,catalog)&&supportAdapter.isAdaptation(template,original));
-      };
-      const allowed=allTemplates.filter(t=>(includeMysteriousDecks||!mysteriousDependent(t))&&recordSourceAllowed(t)&&capacityAllowed(t)&&(includeKingPathDecks||!kingPathDependent(resolve(t,inventory,settings),t))&&(t.id===busyTemplate?.id||eligible(t)&&(!includeQuattroMission||t.sourceEvidence?.kind==="role_recommendation"||hasQuattroGoals(resolve(t,inventory,settings).fixedGoals))&&["physical","magic","hybrid","unknown"].includes(t.direction)&&(settings.direction==null||settings.direction==="all"||settings.direction===t.direction)));
+      const sourceAllowed=template=>!recordOnly||template.sourceEvidence?.kind==="role_recommendation"&&Boolean(roleAdvisor);
+      const allowed=allTemplates.filter(t=>(includeMysteriousDecks||!mysteriousDependent(t))&&sourceAllowed(t)&&capacityAllowed(t)&&(includeKingPathDecks||!kingPathDependent(resolve(t,inventory,settings),t))&&(t.id===busyTemplate?.id||eligible(t)&&(!includeQuattroMission||t.sourceEvidence?.kind==="role_recommendation"||hasQuattroGoals(resolve(t,inventory,settings).fixedGoals))&&["physical","magic","hybrid","unknown"].includes(t.direction)&&(settings.direction==null||settings.direction==="all"||settings.direction===t.direction)));
       if(settings.preferredDeckId&&!upperRebase&&settings.preferredDeckId!==suppressedPreferredId&&(settings.manualDeckChoice!==false||!selectedId)&&(!craftRunning||!selectedId)&&!(legendChanged&&!upperAnchors.size&&settings.manualDeckChoice===false)&&allowed.some(t=>t.id===settings.preferredDeckId)){
         if(selectedId&&selectedId!==settings.preferredDeckId)resolved.delete(settings.preferredDeckId);
         selectedId=settings.preferredDeckId;
@@ -1556,7 +1483,7 @@
       if(blockedAutomatic)target=best;
       const priorityAutomatic=automatic&&!craftRunning&&!includeKingPathDecks&&incumbent?.recommendationPriority.kingPathDependent===true&&best?.recommendationPriority.kingPathDependent===false&&compareFit(best,incumbent)<0;
       if(priorityAutomatic)target=best;
-      if((stockRecompare||conditionRecompare||budgetRecompare||randomRecompare||combatRecompare||kingPathPreferenceRecompare||quattroPreferenceChanged&&automatic&&!craftRunning||recordsRecompare)&&incumbent&&best&&!blockedAutomatic){
+      if((stockRecompare||conditionRecompare||budgetRecompare||randomRecompare||combatRecompare||kingPathPreferenceRecompare||quattroPreferenceChanged&&automatic&&!craftRunning)&&incumbent&&best&&!blockedAutomatic){
         if(compareFit(best,incumbent)<0){target=best;stockReplanned=best.id!==incumbent.id;}
         else retainedTie=candidates.some(candidate=>candidate.id!==incumbent.id&&compareFit(candidate,incumbent)===0);
       }
@@ -1566,47 +1493,41 @@
       if(!craftRunning&&settings.kingPathEntryCompatibility.status==="blocked")target=null;
       if(!craftRunning)pendingKingPathTargetSelection=false;
       selectedId=target?.id||null;
-      if(target){target.goalCraftTargets=goalActions(target,inventory,settings);if(craftRunning)target.craftTargets=[];warnings.push(...target.acquisitionPlan.warnings);lastSelectedTemplate=allTemplates.find(template=>template.id===target.id)||null;if(lastSelectedTemplate?.sourceEvidence?.kind==="record_support_adaptation")lastSelectedSupportBase=adaptationBases.get(lastSelectedTemplate.sourceEvidence.baseTemplateId)||lastSelectedSupportBase;else lastSelectedSupportBase=null;}
-      else if(!craftRunning){lastSelectedTemplate=null;lastSelectedSupportBase=null;}
+      if(target){target.goalCraftTargets=goalActions(target,inventory,settings);if(craftRunning)target.craftTargets=[];warnings.push(...target.acquisitionPlan.warnings);lastSelectedTemplate=allTemplates.find(template=>template.id===target.id)||null;}
+      else if(!craftRunning)lastSelectedTemplate=null;
       const copy=target?nextBruleeRoute(target,inventory,settings):null;
       if(copy)target.craftTargets=[];
       const publicRecommendations=deduplicateAlternatives(candidates.filter(deck=>deck.kingPathConstraint?.entryCompatibility?.status!=="blocked"),target,catalog);
       const reinforcementTargetGoals=target?goalContexts.get(target.id)?.roster.fixedGoals:undefined;
       const reinforcements=reinforcementAdvisor?.recommend(inventory,{...settings,rewardBudget:activeRewardBudget},{mode:target?.mode,targetGoals:reinforcementTargetGoals,targetBasis:target?{deckId:target.id,kind:target.sourceEvidence?.kind||null,recordIds:target.sourceEvidence?.recordIds||[],mapSha256:hash,clearSufficiencyEstablished:false}:null,activeCoreRawcodes:target?.coreRawcodes||[],...(target?.sourceEvidence?.kind==="role_recommendation"?{roleStep:{phase:target.sourceEvidence.phase,role:target.sourceEvidence.role,rawcodes:(Array.isArray(target.sourceEvidence.pool)?target.sourceEvidence.pool:[]).map(row=>row.rawcode).filter(raw=>!(target.sourceEvidence.picks||[]).some(pick=>pick.rawcode===raw))}}:{}),requiredSupportCounts:Object.fromEntries((target?.goals||[]).filter(goal=>goal.kind==="support"&&(inventory.get(goal.rawcode)||0)>0&&["areaStun","alwaysSlow","armorReduction","magicResistanceReduction","manaSupport"].some(kind=>supports(goal.rawcode,kind).length)).map(goal=>[goal.rawcode,Math.min(goal.count,inventory.get(goal.rawcode))]))});
-      return {schemaVersion:1,targetDeck:target,transcendenceLimit:{...transcendenceState(target?.goals,inventory),excludedDeckCount:allTemplates.length-allowed.length},recordDataReevaluation:{revision:recordDataRevision,changed:recordsChanged,performed:recordsRecompare,pending:Boolean(pendingClearRecords)},kingPathPreferenceReevaluation:{mode:kingPathMode,included:includeKingPathDecks,changed:kingPathPreferenceChanged,performed:kingPathPreferenceRecompare,selectedActualLeo:kingPathTargetSelected,pending:pendingKingPathPreferenceReplan||pendingKingPathTargetSelection,entryCompatibility:settings.kingPathEntryCompatibility},randomForecast,randomHistoryReevaluation:{confirmedChange:randomHistoryChanged,performed:randomRecompare,pending:pendingRandomHistoryReplan},rewardBudget:activeRewardBudget,rewardBudgetReevaluation:{confirmedChange:rewardBudgetChanged,performed:budgetRecompare,pending:pendingRewardBudgetReplan},recipeConditionReevaluation:{confirmedChange:confirmedConditionsChanged,performed:conditionRecompare,pending:pendingRecipeConditionReplan,avoidedBlockedAutomatic:blockedAutomatic},feasibilitySelection:{automatic,blockedDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="blocked").length,conditionalDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="conditional").length,noEligibleAutomaticTarget:automatic&&!target},stockInventoryReevaluation:{changed:stockChanged,performed:stockRecompare,changedTarget:stockReplanned,retainedTie,pending:pendingStockRecompare,incumbentCompared:Boolean(incumbent),comparedIncumbentId:incumbent?.id||null},firstInvestmentReevaluation:{pending:pendingFirstInvestmentReplan,performedThisUpdate:firstInvestmentReplanned,reason:firstInvestmentReplanReason},itemInventoryReevaluation:{confirmedChange:itemsChanged,performedThisUpdate:itemReplanned,pending:pendingItemReplan,manualChoiceRespected:itemsChanged&&Boolean(settings.preferredDeckId)&&settings.manualDeckChoice!==false},craftTargets:target?.craftTargets||[],goalCraftTargets:target?.goalCraftTargets||[],order:target?.order||[],selectedDeckId:selectedId,alternatives:publicRecommendations.alternatives,recommendationDeduplication:{policy:"direction_and_original_final_composition",groupCount:publicRecommendations.groupCount,hiddenDuplicateCount:publicRecommendations.duplicateCount},ownedOpportunities,
+      return {schemaVersion:1,targetDeck:target,transcendenceLimit:{...transcendenceState(target?.goals,inventory),excludedDeckCount:allTemplates.length-allowed.length},kingPathPreferenceReevaluation:{mode:kingPathMode,included:includeKingPathDecks,changed:kingPathPreferenceChanged,performed:kingPathPreferenceRecompare,selectedActualLeo:kingPathTargetSelected,pending:pendingKingPathPreferenceReplan||pendingKingPathTargetSelection,entryCompatibility:settings.kingPathEntryCompatibility},randomForecast,randomHistoryReevaluation:{confirmedChange:randomHistoryChanged,performed:randomRecompare,pending:pendingRandomHistoryReplan},rewardBudget:activeRewardBudget,rewardBudgetReevaluation:{confirmedChange:rewardBudgetChanged,performed:budgetRecompare,pending:pendingRewardBudgetReplan},recipeConditionReevaluation:{confirmedChange:confirmedConditionsChanged,performed:conditionRecompare,pending:pendingRecipeConditionReplan,avoidedBlockedAutomatic:blockedAutomatic},feasibilitySelection:{automatic,blockedDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="blocked").length,conditionalDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="conditional").length,noEligibleAutomaticTarget:automatic&&!target},stockInventoryReevaluation:{changed:stockChanged,performed:stockRecompare,changedTarget:stockReplanned,retainedTie,pending:pendingStockRecompare,incumbentCompared:Boolean(incumbent),comparedIncumbentId:incumbent?.id||null},firstInvestmentReevaluation:{pending:pendingFirstInvestmentReplan,performedThisUpdate:firstInvestmentReplanned,reason:firstInvestmentReplanReason},itemInventoryReevaluation:{confirmedChange:itemsChanged,performedThisUpdate:itemReplanned,pending:pendingItemReplan,manualChoiceRespected:itemsChanged&&Boolean(settings.preferredDeckId)&&settings.manualDeckChoice!==false},craftTargets:target?.craftTargets||[],goalCraftTargets:target?.goalCraftTargets||[],order:target?.order||[],selectedDeckId:selectedId,alternatives:publicRecommendations.alternatives,recommendationDeduplication:{policy:"direction_and_original_final_composition",groupCount:publicRecommendations.groupCount,hiddenDuplicateCount:publicRecommendations.duplicateCount},ownedOpportunities,
         mysteriousPreferenceReevaluation:{requested:requestedIncludeMysteriousDecks,included:includeMysteriousDecks,changed:mysteriousPreferenceChanged,pending:requestedIncludeMysteriousDecks!==includeMysteriousDecks},
         recommendationRebase:rebaseInfo?{...rebaseInfo,selectedDeckId:selectedId,performedThisUpdate:upperRebase,deferredNewUpperRawcodes:Array.from(deferredUpper.keys())}:null,
         ownedUpperInvestment:target?.ownedUpperInvestment||null,
         combatScenarioReevaluation:{confirmedChange:combatScenarioChanged,performed:combatRecompare,pending:pendingCombatScenarioReplan},
         recommendationPriorityReevaluation:{performed:priorityAutomatic||kingPathTargetSelected,policy:includeKingPathDecks?"selected_king_path_mode_prefers_actual_leo_goals":"leo_king_path_decks_excluded"},
-        recommendationPolicy,supportAdaptationSearch:supportSearch,...(copy?{nextBruleeRoute:copy}:{}),...(reinforcements?{reinforcements}:{}),recordSelection:recordSet?{compatible:recordSet.compatible,preselection:recordSet.preselection||null,usingRecords,eligibleRecords:recordSet.templates.length,currentEligibleRecords:recordSet.templates.filter(t=>!historical(t)).length,historicalEligibleRecords:recordSet.templates.filter(historical).length,balanceTargetVersion:targetMapVersion,roleSimilarAlternatives:(recordSet.alternatives||[]).length,lockedRecords:recordSet.lockedRecords}:null,warnings,canConfirmClear:false,searchComplete:recordSet?.preselection?.truncated!==true&&(!supportAdapter||!supportSearch.truncated)&&queue.every(template=>candidates.some(c=>c.id===template.id)),evaluatedDeckCount:candidates.length,eligibleDeckCount:allowed.length,planningMs:Date.now()-started};
+        recommendationPolicy,...(copy?{nextBruleeRoute:copy}:{}),...(reinforcements?{reinforcements}:{}),warnings,canConfirmClear:false,searchComplete:queue.every(template=>candidates.some(c=>c.id===template.id)),evaluatedDeckCount:candidates.length,eligibleDeckCount:allowed.length,planningMs:Date.now()-started};
     }
     function recommendationInputKey(counts,settings){
       const normalized={...(settings||{})};normalized.kingPathMode=normalizeKingPathMode(normalized);normalized.includeKingPathDecks=normalized.kingPathMode!=="off";normalized.includeMysteriousDecks=normalized.includeMysteriousDecks===true;
       normalized.includeQuattroMission=normalized.includeQuattroMission===true;
       if(normalized.manualDeckChoice===false){delete normalized.preferredDeckId;delete normalized.manualDeckChoiceRevision;}
-      return semanticKey([counts==null,countsOf(counts),normalized,recordDataRevision,pendingClearRecords?.revision||null]);
+      return semanticKey([counts==null,countsOf(counts),normalized]);
     }
     function recommend(counts,settings){
       const key=recommendationInputKey(counts,settings);
       if(lastRecommendation&&key===lastRecommendationKey){
         const replay=semanticValue(lastRecommendation);replay.planningMs=0;replay.recommendationReuse={sameSemanticInput:true};
-        if(replay.supportAdaptationSearch?.enabled===true)replay.supportAdaptationSearch.cached=true;
-        for(const field of ["recordDataReevaluation","kingPathPreferenceReevaluation","randomHistoryReevaluation","rewardBudgetReevaluation","recipeConditionReevaluation","stockInventoryReevaluation","firstInvestmentReevaluation","itemInventoryReevaluation","mysteriousPreferenceReevaluation","combatScenarioReevaluation","recommendationPriorityReevaluation","recommendationRebase"]){const signal=replay[field];if(signal)for(const name of ["changed","confirmedChange","performed","performedThisUpdate","changedTarget","retainedTie","selectedActualLeo","manualChoiceRespected"])if(typeof signal[name]==="boolean")signal[name]=false;}
+        for(const field of ["kingPathPreferenceReevaluation","randomHistoryReevaluation","rewardBudgetReevaluation","recipeConditionReevaluation","stockInventoryReevaluation","firstInvestmentReevaluation","itemInventoryReevaluation","mysteriousPreferenceReevaluation","combatScenarioReevaluation","recommendationPriorityReevaluation","recommendationRebase"]){const signal=replay[field];if(signal)for(const name of ["changed","confirmedChange","performed","performedThisUpdate","changedTarget","retainedTie","selectedActualLeo","manualChoiceRespected"])if(typeof signal[name]==="boolean")signal[name]=false;}
         return replay;
       }
       const result=computeRecommendation(counts,settings);
       if(lastIncludeQuattroMission)result.quattroMissionActive=true;
       lastRecommendation=semanticValue(result);lastRecommendationKey=recommendationInputKey(counts,settings);return semanticValue(result);
     }
-    function updateClearRecords(data,revision){
-      if(!Records||!validateClearRecords(data,catalog)||typeof revision!=="string"||!/^[a-f0-9]{64}$/.test(revision))return {accepted:false};
-      if(revision===recordDataRevision||revision===pendingClearRecords?.revision)return {accepted:true,revision,unchanged:true};
-      try{const snapshot=JSON.parse(JSON.stringify(data)),provider=makeRecordProvider(snapshot);pendingClearRecords={data:snapshot,provider,revision,includeMysteriousDecks};return {accepted:true,revision,pending:true};}catch{return {accepted:false};}
-    }
-    return {recommend,updateClearRecords};
+    return {recommend};
   }
-  return {create,validateClearRecords,classifyTranscendence,recommendationGroupKey,deduplicateAlternatives,normalizeKingPathMode};
+  return {create,classifyTranscendence,recommendationGroupKey,deduplicateAlternatives,normalizeKingPathMode};
 });
 
 

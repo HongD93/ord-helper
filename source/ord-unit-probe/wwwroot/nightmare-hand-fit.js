@@ -46,8 +46,8 @@
       const goals=rawGoals.filter(r=>validIdentity(r)&&units.get(r.rawcode).playable!==false&&units.get(r.rawcode).isSummon!==true&&!temporary.has(r.rawcode)&&!residual.has(units.get(r.rawcode).tier)&&!excluded.has(r.rawcode));
       if(!goals.length)return rawGoals.some(row=>!validIdentity(row))?null:-1;
       const demand=new Map();let required=0;
-      const quantity=row=>row.countVerified===true&&row.countMeaning==="verified_api_quantity"&&(row.quantityEvidence||row.evidence)?.sourceProvider==="tmo"&&(row.quantityEvidence||row.evidence)?.sourceCountVerified===true&&count(row.count)>0?row.count:1;
-      for(const row of goals){const amount=quantity(row),value=valueOf(row.rawcode);if(value===null)return null;required+=value*amount;
+      // 목표는 유닛마다 1기로 센다.
+      for(const row of goals){const amount=1,value=valueOf(row.rawcode);if(value===null)return null;required+=value*amount;
         for(const [raw,n]of ancestors(row.rawcode))add(demand,raw,n*amount);}
       let used=0;for(const [raw,n]of stockOf(stock)){if(!demand.has(raw))continue;const value=valueOf(raw);if(value===null)return null;used+=Math.min(n,demand.get(raw))*value;}
       return required>0?Math.max(0,Math.min(1,used/required)):null;

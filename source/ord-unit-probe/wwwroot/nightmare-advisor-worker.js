@@ -1,25 +1,19 @@
 "use strict";
-importScripts("/recipe-graph.js", "/nightmare-balance.js", "/nightmare-records.js", "/nightmare-reward-budget.js", "/nightmare-random-forecast.js", "/nightmare-combat-verifier.js", "/nightmare-support-adaptation.js", "/nightmare-early-story.js", "/nightmare-hand-fit.js", "/nightmare-reinforcements.js", "/nightmare-brulee.js", "/nightmare-utility-targets.js", "/nightmare-line-damage.js", "/nightmare-role-advisor.js", "/nightmare-strategy.js");
-let advisor = null,advisorMapHash=null,recordsRevision=null;
+importScripts("/recipe-graph.js", "/nightmare-records.js", "/nightmare-reward-budget.js", "/nightmare-random-forecast.js", "/nightmare-combat-verifier.js", "/nightmare-support-adaptation.js", "/nightmare-early-story.js", "/nightmare-hand-fit.js", "/nightmare-reinforcements.js", "/nightmare-brulee.js", "/nightmare-utility-targets.js", "/nightmare-line-damage.js", "/nightmare-role-advisor.js", "/nightmare-strategy.js");
+let advisor = null,advisorMapHash=null;
 self.onmessage = function (event) {
   const message = event.data || {};
   try {
     if (message.type === "init") {
-      const compositionOnly=self.OrdNightmareRecords?.historicalProjection(message.clearRecords,message.catalog)&&message.combat?.map?.sha256!==message.catalog?.map?.sha256;
-      advisor = self.OrdNightmareStrategy.create(message.catalog, message.combat, message.rules, message.clearRecords, {
+      // 현재 맵의 전투 자료가 없고 현재 맵용 역할 자료가 있으면 조합 구성만으로 추천한다.
+      const compositionOnly=message.combat?.map?.sha256!==message.catalog?.map?.sha256&&message.roleProfile?.catalogMapHash===message.catalog?.map?.sha256;
+      advisor = self.OrdNightmareStrategy.create(message.catalog, message.combat, message.rules, null, {
         randomDrops:message.randomDrops,combatValidation:message.combatValidation,storyRankings:message.storyRankings,
         bruleeCopy:message.bruleeCopy,utilityCombat:message.utilityCombat,utilityTargetsProfile:message.utilityTargetsProfile,lineDamageProfile:message.lineDamageProfile,roleProfile:message.roleProfile,roleRecommendations:Boolean(message.roleProfile),
-        earlyStoryRecommendations:true,handFitRecommendations:true,reinforcementRecommendations:!compositionOnly,recordOnly:true,supportAdaptation:!compositionOnly,minRecordVersion:"2.321"
+        earlyStoryRecommendations:true,handFitRecommendations:true,reinforcementRecommendations:!compositionOnly,recordOnly:true
       });
       advisorMapHash=message.catalog?.map?.sha256||null;
-      recordsRevision=typeof message.recordsRevision==="string"&&/^[a-f0-9]{64}$/.test(message.recordsRevision)?message.recordsRevision:null;
       self.postMessage({type:"ready"});
-    } else if(message.type==="records-update"){
-      if(!advisor||typeof message.recordsRevision!=="string"||!/^[a-f0-9]{64}$/.test(message.recordsRevision)||message.recordCount!==message.clearRecords?.records?.length)throw new Error("record_update_invalid");
-      const update=advisor.updateClearRecords?.(message.clearRecords,message.recordsRevision);
-      if(update?.accepted!==true)throw new Error("record_update_invalid");
-      recordsRevision=message.recordsRevision;
-      self.postMessage({type:"records-ready",recordsRevision});
     } else if (message.type === "recommend") {
       if (!advisor) throw new Error("advisor_not_ready");
       const settings={...(message.settings||{})},items=settings.items,codes=["AI00","AI01","AI02"];
@@ -39,9 +33,9 @@ self.onmessage = function (event) {
       settings.rewardBudget=self.OrdNightmareRewardBudget?.normalize(settings.rewardBudget,{mapHash:advisorMapHash,localPlayer:settings.localPlayer})||{status:"unknown",source:{readOnly:false}};
       settings.randomHistory=self.OrdNightmareRandomForecast?.normalizeHistory(settings.randomHistory,{mapHash:advisorMapHash,localPlayer:settings.localPlayer})||{status:"unknown",source:{readOnly:false}};
       const result = advisor.recommend(message.counts, settings);
-      self.postMessage({type:"result", revision:message.revision, recordsRevision, result});
+      self.postMessage({type:"result", revision:message.revision, result});
     }
   } catch (error) {
-    self.postMessage({type:message.type==="records-update"?"records-error":"error", revision:message.revision,recordsRevision:message.recordsRevision, code:String(error?.message || "advisor_failed")});
+    self.postMessage({type:"error", revision:message.revision, code:String(error?.message || "advisor_failed")});
   }
 };

@@ -201,9 +201,9 @@ function checkStarter() {
   const progression = panel.OrdNightmarePanel.confirmedClassicProgression(catalog,snapshot);
   assert.equal(progression?.round,10);
   assert.equal(panel.OrdNightmarePanel.confirmedClassicProgression(catalog,{...snapshot,loadedMapHash:futureHash}),null);
-  const records = {schemaVersion:1,catalogMapHash:classicHash,records:[],
-    projection:{kind:'historical_roster_identity',sourceMapHash:oldHash,sourceRevision:oldHash}};
-  const strategy = Strategy.create(catalog,{map:{sha256:oldHash}},{},records,{recordOnly:true,earlyStoryRecommendations:true});
+  // 현재 맵의 전투 자료가 없어도 현재 맵용 역할 자료가 있으면 재료 기준 초반 추천을 쓴다.
+  const roleProfile = {schemaVersion:1,catalogMapHash:classicHash};
+  const strategy = Strategy.create(catalog,{map:{sha256:oldHash}},{},null,{recordOnly:true,earlyStoryRecommendations:true,roleRecommendations:true,roleProfile});
   const counts = {h001:2};
   const settings = {round:progression.round,wood:0,gold:0,materialStarter:true,supportedRecipeIds:['R001']};
   const result = strategy.recommend(counts,settings);
@@ -226,14 +226,13 @@ function checkStoryRankStarters() {
     id:`R00${index+1}`,resultUnitRawcode:entry.rawcode,resultCount:1,
     ingredients:[{type:'UNIT',rawcode:'h001',count:index===0?10:2}]
   }))};
-  const records = {schemaVersion:1,catalogMapHash:classicHash,records:[],
-    projection:{kind:'historical_roster_identity',sourceMapHash:sourceHash,sourceRevision:oldHash}};
+  const roleProfile = {schemaVersion:1,catalogMapHash:classicHash};
   const rankings = {schemaVersion:1,catalogMapHash:classicHash,groups:[{id:'9',label:'전설·히든·왜곡·변화·세라핌',stories:[9],rowCount:8,
     units:starters.map((entry,index)=>({rawcode:entry.rawcode,tier:entry.tier,ranks:{9:index+1},seconds:{9:60+index}}))}]};
   const settings = {round:10,wood:0,gold:0,materialStarter:true,
     supportedRecipeIds:current.recipes.map(recipe=>recipe.id)};
-  const recommend = data => Strategy.create(current,{}, {},records,{
-    recordOnly:true,earlyStoryRecommendations:true,storyRankings:data
+  const recommend = data => Strategy.create(current,{}, {},null,{
+    recordOnly:true,earlyStoryRecommendations:true,storyRankings:data,roleRecommendations:true,roleProfile
   }).recommend({h001:2},settings);
 
   const result = recommend(rankings);
@@ -259,31 +258,6 @@ function checkStoryRankStarters() {
       entry.rawcode==='l002'?{...entry,...mismatch}:entry)}]});
     assert.deepEqual(mismatchedUnit.earlyStory.candidates.map(entry=>entry.rawcode),['l003','l001']);
   }
-}
-
-function checkRecordGroups() {
-  const Records = require(path.join(web,'nightmare-records.js'));
-  const current = {...catalog,units:[...catalog.units,unit('h0C8','전설','레오'),
-    unit('h005','초월','초월 유닛'),unit('h006','신비','신비 유닛')]};
-  const record = (id, recommendationGroup, codes) => ({id,recommendationGroup,
-    sourceProvider:'tmo',sourceOutcome:'public_clear_submission_not_replayed',
-    sourceUrl:`https://example.test/clear/${id}`,cohort:'nightmare-regular',
-    version:{number:'2.331',numericVerified:true,sourceNumericVersionVerified:true},
-    entries:codes.map(rawcode=>({rawcode,count:1,status:'exact_native_identity'})),
-    goals:codes.map(rawcode=>({rawcode,count:1}))});
-  const data = {catalogMapHash:classicHash,defaultCohort:'nightmare-regular',records:[
-    record('untagged',undefined,['h005']), record('path','king_path',['h0C8','h005']),
-    record('martial','martial_law',['h0C8']), record('mystery','mysterious',['h006']),
-    record('normal','normal',['h005'])
-  ]};
-  const provider = Records.create(current,{},data,{recordOnly:true});
-  const selected = settings => provider.templates({},settings).templates.map(template=>template.recordId).sort();
-  assert.deepEqual(selected({}),['normal','untagged']);
-  assert.deepEqual(selected({kingPathMode:'off',includeMysteriousDecks:false}),['normal','untagged']);
-  assert.deepEqual(selected({kingPathMode:'standard'}),['path','untagged']);
-  assert.deepEqual(selected({kingPathMode:'martial_law'}),['martial','untagged']);
-  assert.deepEqual(selected({includeMysteriousDecks:true}),['mystery','untagged']);
-  assert.deepEqual(selected({kingPathMode:'martial_law',includeMysteriousDecks:true}),['martial','mystery','untagged']);
 }
 
 function checkUiTrace() {
@@ -352,7 +326,6 @@ async function run() {
   }
   checkStarter();
   checkStoryRankStarters();
-  await checkRecordGroups();
   checkUiTrace();
   if(fs.existsSync(path.join(web,'data','map-catalog.json')))checkCombatTargets();
 }

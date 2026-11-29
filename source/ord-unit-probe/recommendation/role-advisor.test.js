@@ -241,5 +241,17 @@ test('deck buffs and the elder change trigger rates, and a finisher is a role li
   const picked=local.nextStep({counts:{[noFinisher]:1},candidates:[{rawcode:'zzz2',cost:10},{rawcode:'zzz1',cost:10}]});
   assert.equal(picked.pick?.rawcode,'zzz1');
 });
+test('the immortal Shiki becomes physical once the trait fleet is owned',()=>{
+  // 금사자 시키(불멸 h04B)는 특강 전 마딜이고, 특강 후 시키의 함대(h07R)가 있으면 물딜로 본다(자료 traitDirections, 사용자 지정 2026-11-29).
+  assert.deepEqual(data.traitDirections,[{rawcode:'h04B',markerRawcode:'h07R',direction:'physical'}]);
+  assert.equal(advisor.assess(deck({h04B:1}),{elder:'워큐리'}).direction,'magic');
+  assert.equal(advisor.assess(deck({h04B:1,h07R:1}),{elder:'워큐리'}).direction,'physical');
+  // 크로커다일(제한, 물딜)과 함께여도 함대가 없으면 라인이 더 빠른 시키 때문에 마딜, 함대가 있으면 물딜이다.
+  assert.equal(advisor.nextStep({counts:deck({h04B:1,h05F:1}),candidates:[],elder:'워큐리'}).current.direction,'magic');
+  const fleet=advisor.nextStep({counts:deck({h04B:1,h05F:1,h07R:1}),candidates:[{rawcode:'h05E',cost:10},{rawcode:'H09F',cost:10}],elder:'워큐리'});
+  assert.equal(fleet.current.direction,'physical');
+  // 물딜 덱의 딜 역할 후보에 마딜 딜러(갓 에넬 h05E)를 넣지 않는다.
+  if(['line','boss','enraged'].includes(fleet.role))assert(!fleet.pool.some(entry=>entry.rawcode==='h05E'));
+});
 
 const report={passed:tests.filter(row=>row.passed).length,total:tests.length,tests};console.log(JSON.stringify(report,null,2));if(report.passed!==report.total)process.exitCode=1;
