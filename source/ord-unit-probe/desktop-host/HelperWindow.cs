@@ -157,7 +157,8 @@ internal sealed class HelperWindow : Form
                         double? percent = request.TryGetProperty("percent", out var progress) && progress.ValueKind == JsonValueKind.Number &&
                             progress.TryGetDouble(out var value) ? value : null;
                         overlay.UpdateRecommendation(gamePid, observedAt, title, detail, percent,
-                            TextValue(request, "action"), TextValue(request, "actionId"));
+                            TextValue(request, "action"), TextValue(request, "actionId"),
+                            TextValue(request, "rareAction"), TextValue(request, "rareActionId"));
                     }
                     else overlay.Clear();
                 }

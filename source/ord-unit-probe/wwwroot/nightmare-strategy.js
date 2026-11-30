@@ -1006,6 +1006,40 @@
           origin:"fixed_deck_goal_path",goalRecipeId:last.recipeId};
       });
     }
+    function deckStepGoal(deck,context,inventory){
+      const pending=(context.ordered||context.roster.goals).filter(goal=>(inventory.get(goal.rawcode)||0)<goal.count),next=deck.craftTargets?.[0]?.towardRawcode;
+      return pending.find(goal=>goal.rawcode===next)||pending[0]||null;
+    }
+    // 조합 버튼(희귀 단위)과 자동 조합 버튼(한 번에)의 대상.
+    // 희귀: 목표 조합식에 아직 없는 희귀 재료 중 지금 만들 수 있는 것(선택 위습이 적게 드는 것 먼저). 없으면 재료가 가장 많이 모인 것을 진행률과 함께 넘긴다.
+    // 한 번에: 목표 전체. 아직 만들 수 없으면 목표에 들어가는 전설·히든 등 희귀보다 높은 재료 중 지금 만들 수 있는 것.
+    function stepTargets(goal,goalAction,context,inventory,settings){
+      const stock=new Map(inventory),nodes=[];
+      const collect=(code,count,depth)=>{
+        if(depth){const owned=Math.min(count,stock.get(code)||0);if(owned){stock.set(code,stock.get(code)-owned);count-=owned;}}
+        if(count<=0||depth>12)return;
+        const unit=units.get(code);
+        if(depth&&nextTiers.has(unit?.tier)&&unit.playable===true&&!excludedSummons.has(code)&&!nodes.some(node=>node.code===code))nodes.push({code,depth,tier:unit.tier});
+        const recipe=(productionByResult.get(code)||[]).find(row=>recommendationRecipeAllowed(row)&&settings.supportedRecipeIds.has(String(row.id)));
+        for(const item of recipe?.ingredients||[])if(item.type==="UNIT")collect(item.rawcode,count*Math.max(1,item.count||1),depth+1);
+      };
+      collect(goal.rawcode,1,0);
+      const attempt=code=>{
+        const id="step:"+code;goalContexts.set(id,{roster:{goals:[{...info(code),count:(inventory.get(code)||0)+1}]},held:context.held,options:context.options});
+        const action=goalActions({id,assessment:{compositionStatus:"single_step"},acquisitionPlan:{sharedChoiceFeasible:true},kingPathConstraint:{entryCompatibility:settings.kingPathEntryCompatibility}},inventory,settings)[0];
+        goalContexts.delete(id);
+        return {...action,...info(code),origin:"step_target",forRawcode:goal.rawcode};
+      };
+      const gathered=code=>{try{const value=graph.analyze(code,inventory,undefined,{items:settings.items,recipeConditions:settings.recipeConditions,localPlayer:settings.localPlayer,resources:{wood:settings.wood,gold:settings.gold}});return finite(value?.percent)?value.percent:null;}catch{return null;}};
+      const waiting=row=>({...row,percent:gathered(row.rawcode)});
+      const rares=nodes.filter(node=>node.tier==="희귀").map(node=>attempt(node.code));
+      const ready=rares.filter(row=>row.available===true).sort((left,right)=>(left.choiceWisps||0)-(right.choiceWisps||0)||left.expectedStepCount-right.expectedStepCount);
+      const rare=ready[0]||rares.map(waiting).sort((left,right)=>(right.percent??-1)-(left.percent??-1))[0]||null;
+      let once=goalAction?.available===true?{...goalAction,origin:"step_target",forRawcode:goal.rawcode}:null;
+      if(!once)for(const node of nodes.filter(node=>node.tier!=="희귀").sort((left,right)=>left.depth-right.depth)){const row=attempt(node.code);if(row.available===true){once=row;break;}}
+      if(!once)once=waiting({...goalAction,...info(goal.rawcode),available:false,origin:"step_target",forRawcode:goal.rawcode});
+      return {focusRawcode:goal.rawcode,once,rare};
+    }
     function nextBruleeRoute(deck,inventory,settings){
       if(!brulee||settings.craftRunning||!(settings.recipeConditions?.special?.skillPoints>0)||
         deck.kingPathConstraint?.entryCompatibility?.status==="blocked"||
@@ -1311,7 +1345,7 @@
         const manualFinal=Boolean(settings.preferredDeckId)&&settings.manualDeckChoice!==false;
         const ownedAdvanced=Array.from(inventory).some(([code,count])=>count>0&&(includeMysteriousDecks||!mysterious(code))&&code!=="h0C8"&&!investmentMaterialProxies.has(code)&&advanced.has(units.get(code)?.tier)&&units.get(code)?.playable===true&&!excludedSummons.has(code));
         if(ownedAdvanced&&!(craftRunning&&earlyStorySnapshot))earlyStoryAdvancedSeen=true;
-        if(craftRunning&&earlyStorySnapshot&&!manualFinal)return{...earlyStorySnapshot,nextBruleeRoute:null,earlyStory:{...earlyStorySnapshot.earlyStory,craftRunning:true},craftTargets:[],goalCraftTargets:earlyStorySnapshot.goalCraftTargets.map(target=>({...target,available:false,reason:"craft_running",expectedSteps:[],expectedStepCount:0})),planningMs:Date.now()-started};
+        if(craftRunning&&earlyStorySnapshot&&!manualFinal)return{...earlyStorySnapshot,nextBruleeRoute:null,earlyStory:{...earlyStorySnapshot.earlyStory,craftRunning:true},craftTargets:[],stepTargets:null,goalCraftTargets:earlyStorySnapshot.goalCraftTargets.map(target=>({...target,available:false,reason:"craft_running",expectedSteps:[],expectedStepCount:0})),planningMs:Date.now()-started};
         if(!craftRunning&&(!includeQuattroMission||roleAdvisor)&&!manualFinal&&!earlyStoryAdvancedSeen&&settings.firstInvestmentAmbiguous!==true&&!firstInvestmentRawcode&&settings.kingPathEntryCompatibility.status!=="blocked"){
           const rows=earlyStoryAdvisor.candidates(inventory,settings).filter(row=>requiredOwnedMaterialsAvailable?.([{rawcode:row.rawcode,count:1}],inventory,settings.protectedCounts)!==false),actions=new Map(),held=countsOf(settings.protectedCounts),ids=[];
           const planOptions={items:settings.items,recipeConditions:settings.recipeConditions,localPlayer:settings.localPlayer,supportedRecipeIds:settings.supportedRecipeIds,allowChoiceWisps:settings.allowChoiceWisps===true,protectedCounts:held,preserveGoalOrder:true,maxSteps:64,maxSearchNodes:settings.maxSearchNodes||16000,planningKingCraftBudget:settings.planningKingCraftBudget};
@@ -1330,19 +1364,11 @@
           legalRows.sort((a,b)=>(materialOnlyFallback?readyOrder(a,b):0)||percent(b)-percent(a)||ratio(b)-ratio(a)||readyOrder(a,b)||unitGap(a)-unitGap(b)||((actions.get(a.rawcode)?.choiceWisps??a.progress?.choiceWispNeeded??Infinity)-(actions.get(b.rawcode)?.choiceWisps??b.progress?.choiceWispNeeded??Infinity))||woodGap(a)-woodGap(b)||(a.storyRank??Infinity)-(b.storyRank??Infinity)||a.rawcode.localeCompare(b.rawcode));
           const top=legalRows.slice(0,3),topCodes=new Set(top.map(row=>row.rawcode));for(const id of ids)if(!topCodes.has(id.slice("early-story:".length)))goalContexts.delete(id);
           if(top.length||earlyStoryAdvisor.candidateCount>0){const targets=top.map(row=>actions.get(row.rawcode)),best=targets.find(target=>target.available===true);selectedId=null;lastSelectedTemplate=null;
-            // 첫 전설·히든을 아직 끝까지 만들 수 없으면, 앞 후보부터 그 조합식에 들어가는 희귀 재료 중 지금 만들 수 있는 것을 다음 자동 조합으로 둔다(오버레이에서 희귀 단위로 조합, 사용자 지정).
-            let rareStep=null;
-            if(!best)for(const row of top){
-              const rares=unique((catalog.recipes||[]).filter(recipe=>recipe.resultUnitRawcode===row.rawcode&&Graph.isProductionRecipe(recipe)).flatMap(recipe=>(recipe.ingredients||[])
-                .filter(item=>String(item?.type).toUpperCase()==="UNIT"&&units.get(item.rawcode)?.tier==="희귀"&&(inventory.get(item.rawcode)||0)<Math.max(1,Number(item.count)||1)).map(item=>item.rawcode)));
-              for(const rare of rares){
-                const id="early-step:"+rare;goalContexts.set(id,{roster:{goals:[{...info(rare),count:1}]},held,options:planOptions});
-                const action=goalActions({id,assessment:{compositionStatus:"early_story_single_unit"},acquisitionPlan:{sharedChoiceFeasible:true},kingPathConstraint:{entryCompatibility:settings.kingPathEntryCompatibility}},inventory,settings)[0];
-                goalContexts.delete(id);
-                if(action?.available===true){rareStep={...action,origin:"early_story_rare_step",forRawcode:row.rawcode};break;}
-              }
-              if(rareStep)break;
-            }
+            // 조합(희귀 단위)·자동 조합(한 번에) 대상: 끝까지 만들 수 있는 후보가 있으면 그 후보, 없으면 희귀 재료를 만들 수 있는 앞 후보를 본다.
+            const stepContext={held,options:planOptions},stepOf=row=>stepTargets({...info(row.rawcode),count:1},actions.get(row.rawcode),stepContext,inventory,settings);
+            let steps=null;
+            if(best)steps=stepOf(top.find(row=>row.rawcode===best.towardRawcode)||top[0]);
+            else for(const row of top){const found=stepOf(row);if(!steps||found.rare?.available===true)steps=found;if(found.rare?.available===true)break;}
             const earlyStory={
               candidates:top,selectedRawcode:top[0]?.rawcode||null,policy:earlyStoryAdvisor.policy,
               ...(earlyStoryAdvisor.materialOnly?{materialOnly:true}:{}),
@@ -1351,7 +1377,7 @@
               evaluatedCandidateCount:rows.length,craftRunning:false
             };
             const copy=top[0]?nextBruleeRoute({id:"early-story:"+top[0].rawcode,craftTargets:best?.towardRawcode===top[0].rawcode?[best]:[],goalCraftTargets:targets,assessment:{},acquisitionPlan:{}},inventory,settings):null;
-            earlyStorySnapshot={schemaVersion:1,phase:"early_story",targetDeck:null,selectedDeckId:null,alternatives:[],earlyStory,goalCraftTargets:targets,craftTargets:copy?[]:best?[best]:rareStep?[rareStep]:[],...(copy?{nextBruleeRoute:copy}:{}),order:top.map(row=>row.rawcode),recommendationPolicy,canConfirmClear:false,searchComplete:true,evaluatedDeckCount:0,eligibleDeckCount:0,planningMs:Date.now()-started};return earlyStorySnapshot;}
+            earlyStorySnapshot={schemaVersion:1,phase:"early_story",targetDeck:null,selectedDeckId:null,alternatives:[],earlyStory,goalCraftTargets:targets,craftTargets:best&&!copy?[best]:[],stepTargets:copy?null:steps,...(copy?{nextBruleeRoute:copy}:{}),order:top.map(row=>row.rawcode),recommendationPolicy,canConfirmClear:false,searchComplete:true,evaluatedDeckCount:0,eligibleDeckCount:0,planningMs:Date.now()-started};return earlyStorySnapshot;}
           for(const id of ids)goalContexts.delete(id);
         }
         earlyStorySnapshot=null;
@@ -1538,10 +1564,12 @@
       else if(!craftRunning)lastSelectedTemplate=null;
       const copy=target?nextBruleeRoute(target,inventory,settings):null;
       if(copy)target.craftTargets=[];
+      const stepContext=target&&!craftRunning&&!copy?goalContexts.get(target.id):null,stepGoal=stepContext?deckStepGoal(target,stepContext,inventory):null;
+      const steps=stepGoal?stepTargets(stepGoal,target.goalCraftTargets.find(row=>row.towardRawcode===stepGoal.rawcode),stepContext,inventory,settings):null;
       const publicRecommendations=deduplicateAlternatives(candidates.filter(deck=>deck.kingPathConstraint?.entryCompatibility?.status!=="blocked"),target,catalog);
       const reinforcementTargetGoals=target?goalContexts.get(target.id)?.roster.fixedGoals:undefined;
       const reinforcements=reinforcementAdvisor?.recommend(inventory,{...settings,rewardBudget:activeRewardBudget},{mode:target?.mode,targetGoals:reinforcementTargetGoals,targetBasis:target?{deckId:target.id,kind:target.sourceEvidence?.kind||null,recordIds:target.sourceEvidence?.recordIds||[],mapSha256:hash,clearSufficiencyEstablished:false}:null,activeCoreRawcodes:target?.coreRawcodes||[],...(target?.sourceEvidence?.kind==="role_recommendation"?{roleStep:{phase:target.sourceEvidence.phase,role:target.sourceEvidence.role,rawcodes:(Array.isArray(target.sourceEvidence.pool)?target.sourceEvidence.pool:[]).map(row=>row.rawcode).filter(raw=>!(target.sourceEvidence.picks||[]).some(pick=>pick.rawcode===raw))}}:{}),requiredSupportCounts:Object.fromEntries((target?.goals||[]).filter(goal=>goal.kind==="support"&&(inventory.get(goal.rawcode)||0)>0&&["areaStun","alwaysSlow","armorReduction","magicResistanceReduction","manaSupport"].some(kind=>supports(goal.rawcode,kind).length)).map(goal=>[goal.rawcode,Math.min(goal.count,inventory.get(goal.rawcode))]))});
-      return {schemaVersion:1,targetDeck:target,transcendenceLimit:{...transcendenceState(target?.goals,inventory),excludedDeckCount:allTemplates.length-allowed.length},kingPathPreferenceReevaluation:{mode:kingPathMode,included:includeKingPathDecks,changed:kingPathPreferenceChanged,performed:kingPathPreferenceRecompare,selectedActualLeo:kingPathTargetSelected,pending:pendingKingPathPreferenceReplan||pendingKingPathTargetSelection,entryCompatibility:settings.kingPathEntryCompatibility},randomForecast,randomHistoryReevaluation:{confirmedChange:randomHistoryChanged,performed:randomRecompare,pending:pendingRandomHistoryReplan},rewardBudget:activeRewardBudget,rewardBudgetReevaluation:{confirmedChange:rewardBudgetChanged,performed:budgetRecompare,pending:pendingRewardBudgetReplan},recipeConditionReevaluation:{confirmedChange:confirmedConditionsChanged,performed:conditionRecompare,pending:pendingRecipeConditionReplan,avoidedBlockedAutomatic:blockedAutomatic},feasibilitySelection:{automatic,blockedDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="blocked").length,conditionalDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="conditional").length,noEligibleAutomaticTarget:automatic&&!target},stockInventoryReevaluation:{changed:stockChanged,performed:stockRecompare,changedTarget:stockReplanned,retainedTie,pending:pendingStockRecompare,incumbentCompared:Boolean(incumbent),comparedIncumbentId:incumbent?.id||null},firstInvestmentReevaluation:{pending:pendingFirstInvestmentReplan,performedThisUpdate:firstInvestmentReplanned,reason:firstInvestmentReplanReason},itemInventoryReevaluation:{confirmedChange:itemsChanged,performedThisUpdate:itemReplanned,pending:pendingItemReplan,manualChoiceRespected:itemsChanged&&Boolean(settings.preferredDeckId)&&settings.manualDeckChoice!==false},craftTargets:target?.craftTargets||[],goalCraftTargets:target?.goalCraftTargets||[],order:target?.order||[],selectedDeckId:selectedId,alternatives:publicRecommendations.alternatives,recommendationDeduplication:{policy:"direction_and_original_final_composition",groupCount:publicRecommendations.groupCount,hiddenDuplicateCount:publicRecommendations.duplicateCount},ownedOpportunities,
+      return {schemaVersion:1,targetDeck:target,stepTargets:steps,transcendenceLimit:{...transcendenceState(target?.goals,inventory),excludedDeckCount:allTemplates.length-allowed.length},kingPathPreferenceReevaluation:{mode:kingPathMode,included:includeKingPathDecks,changed:kingPathPreferenceChanged,performed:kingPathPreferenceRecompare,selectedActualLeo:kingPathTargetSelected,pending:pendingKingPathPreferenceReplan||pendingKingPathTargetSelection,entryCompatibility:settings.kingPathEntryCompatibility},randomForecast,randomHistoryReevaluation:{confirmedChange:randomHistoryChanged,performed:randomRecompare,pending:pendingRandomHistoryReplan},rewardBudget:activeRewardBudget,rewardBudgetReevaluation:{confirmedChange:rewardBudgetChanged,performed:budgetRecompare,pending:pendingRewardBudgetReplan},recipeConditionReevaluation:{confirmedChange:confirmedConditionsChanged,performed:conditionRecompare,pending:pendingRecipeConditionReplan,avoidedBlockedAutomatic:blockedAutomatic},feasibilitySelection:{automatic,blockedDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="blocked").length,conditionalDeckCount:candidates.filter(deck=>deck.recommendationFeasibility.status==="conditional").length,noEligibleAutomaticTarget:automatic&&!target},stockInventoryReevaluation:{changed:stockChanged,performed:stockRecompare,changedTarget:stockReplanned,retainedTie,pending:pendingStockRecompare,incumbentCompared:Boolean(incumbent),comparedIncumbentId:incumbent?.id||null},firstInvestmentReevaluation:{pending:pendingFirstInvestmentReplan,performedThisUpdate:firstInvestmentReplanned,reason:firstInvestmentReplanReason},itemInventoryReevaluation:{confirmedChange:itemsChanged,performedThisUpdate:itemReplanned,pending:pendingItemReplan,manualChoiceRespected:itemsChanged&&Boolean(settings.preferredDeckId)&&settings.manualDeckChoice!==false},craftTargets:target?.craftTargets||[],goalCraftTargets:target?.goalCraftTargets||[],order:target?.order||[],selectedDeckId:selectedId,alternatives:publicRecommendations.alternatives,recommendationDeduplication:{policy:"direction_and_original_final_composition",groupCount:publicRecommendations.groupCount,hiddenDuplicateCount:publicRecommendations.duplicateCount},ownedOpportunities,
         mysteriousPreferenceReevaluation:{requested:requestedIncludeMysteriousDecks,included:includeMysteriousDecks,changed:mysteriousPreferenceChanged,pending:requestedIncludeMysteriousDecks!==includeMysteriousDecks},
         recommendationRebase:rebaseInfo?{...rebaseInfo,selectedDeckId:selectedId,performedThisUpdate:upperRebase,deferredNewUpperRawcodes:Array.from(deferredUpper.keys())}:null,
         ownedUpperInvestment:target?.ownedUpperInvestment||null,

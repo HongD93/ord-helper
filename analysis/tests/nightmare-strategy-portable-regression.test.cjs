@@ -31,6 +31,18 @@ test('resource shortage keeps the complete fixed roster and never calls it ready
  const f=fixture(),r=make(f).recommend({o001:1,h001:1,h002:1,e018:8},settings),d=r.targetDeck;
  assert.equal(d.id,'magic-a');assert.equal(d.goals.length,7);assert(d.goals.some(g=>g.rawcode==='m001'));assert(d.goals.some(g=>g.rawcode==='n001'));assert(!d.planning.current.unitReady);assert(d.planning.forecast.available);assert(d.planning.forecast.choiceDeficit>0);assert(!d.assessment.canConfirmClear);assert.equal(d.assessment.clearStatus,'unverified');
 });
+test('the rare step ignores plan order and the all-at-once step waits for the whole goal',()=>{
+ const f=fixture();f.catalog.units.push(unit('h006','흔함'),unit('h007','흔함'),unit('h008','흔함'),unit('s001','특별'),unit('x001','희귀'),unit('x002','희귀'));
+ f.catalog.recipes[0]=recipe('R100','m001',{s001:1,x001:1,x002:1,h009:5});f.catalog.recipes.push(recipe('S001','s001',{h008:3}),recipe('X001','x001',{h006:2}),recipe('X002','x002',{h007:2}));
+ const engine=make(f),pick=stock=>engine.recommend(stock,settings).stepTargets;
+ const first=pick({h007:2});assert.equal(first.focusRawcode,'m001');assert.equal(first.rare.rawcode,'x002');assert.equal(first.rare.available,true);assert.deepEqual(first.rare.expectedSteps.map(step=>step.recipeId),['X002']);assert.equal(first.once.available,false);
+ replay(first.rare,f.catalog,{h007:2});
+ const choice=pick({c001:1,n001:1,r001:1,a001:1,b001:1,h006:1,h007:2,e018:1});assert.equal(choice.rare.rawcode,'x002','the rare that costs fewer choice wisps comes first');
+ const second=pick({x002:1,h006:2});assert.equal(second.rare.rawcode,'x001');assert.equal(second.rare.available,true);
+ const waiting=pick({h006:1});assert.equal(waiting.rare.available,false);assert.equal(waiting.rare.rawcode,'x001');assert(waiting.rare.percent>0);
+ const whole=pick({h006:2,h007:2,h008:3,h009:5});assert.equal(whole.once.rawcode,'m001');assert.equal(whole.once.available,true);assert.equal(whole.rare.available,true);
+ assert.equal(engine.recommend({h007:2},{...settings,craftRunning:true}).stepTargets,null);
+});
 test('line boss story mana synergy and control are separate requirements',()=>{
  const f=fixture(),r=make(f).recommend({o001:1,h001:1,e018:8},settings),d=r.targetDeck;
  for(const role of ['lineDamage','bossDamage','storyDamage','manaSupport','magicResistanceReduction','magicAmplification','alwaysSlow','areaStun'])assert(d.requirements.some(q=>q.role===role));
