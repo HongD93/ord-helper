@@ -81,7 +81,7 @@
     let reinforcementRole="auto";
     let priorityAction=null,lastOverlayMessage="";
     const overlayBridge=root.chrome?.webview;
-    let overlayActionSerial=0,overlayActionKey="",overlayAction=null,activeOverlayDispatchId=null;
+    let overlayActionSerial=0,overlayActionKey="",overlayAction=null,overlayRareAction=null,activeOverlayDispatchId=null;
     const panel = root.OrdNightmarePanel.create({
       host:options.host, onOpenUnit:options.onOpenUnit, onShowRecipe:options.onShowRecipe, formatUnitName:options.formatUnitName,
       onStopCraft:()=>{if(state?.craftRunning&&state?.capabilities?.stopCraftSupported===true)return options.onStopCraft?.();},
@@ -96,9 +96,15 @@
           if(validReinforcementTarget(target,code,goalRawcode))return options.onCraftTarget?.(code,target,sourceOptions);
           return;
         }
+        if(result?.targetDeck?.assessment?.compositionStatus==="incomplete"||result?.targetDeck?.acquisitionPlan?.sharedChoiceFeasible===false)return;
+        // 조합(희귀 단위)·자동 조합(한 번에) 버튼은 추천이 정한 두 대상만 실행한다.
+        if(origin==="step"){
+          const target=[result?.stepTargets?.rare,result?.stepTargets?.once].find(item=>item?.rawcode===code&&item.available===true&&item.resourcesReady!==false);
+          if(target?.protectedCounts&&target.expectedSteps?.length)return options.onCraftTarget?.(code,target,sourceOptions);
+          return;
+        }
         if(origin!=null)return;
         if(result?.phase==="early_story"&&!(result.earlyStory?.candidates||[]).some(candidate=>candidate.rawcode===code))return;
-        if(result?.targetDeck?.assessment?.compositionStatus==="incomplete"||result?.targetDeck?.acquisitionPlan?.sharedChoiceFeasible===false)return;
         const target=goalRawcode?(Array.isArray(result?.goalCraftTargets)?result.goalCraftTargets.find(item=>item.towardRawcode===goalRawcode&&item.rawcode===code&&item.isWholeGoal!==false&&item.available===true&&item.resourcesReady!==false):result?.craftTargets?.find(item=>item.rawcode===code&&item.isWholeGoal!==false&&item.resourcesReady!==false)):result?.craftTargets?.find(item=>item.rawcode===code&&item.resourcesReady!==false);
         if(target&&target.protectedCounts&&target.expectedSteps?.length)return options.onCraftTarget?.(code,target,sourceOptions);
       },
@@ -154,29 +160,32 @@
       worker = null; ready = false; busy = false; initializedMap = "";
       recommendInFlight=null;
     }
+    function overlayCardKey(card,snapshot){
+      return card?.action||card?.rareAction?JSON.stringify([session,snapshot.processId,snapshot.sessionIdentity,revision,card.action??null,card.actionKey??null,card.rareAction??null,card.rareActionKey??null]):"";
+    }
     function publishOverlay() {
       const bridge=overlayBridge;
       if(!bridge)return;
       const snapshot=state?.snapshot;
       const card=!destroyed&&connected()&&(!failed||priorityAction||state.craftRunning)&&snapshot.progression?.gameEnded!==true?panel.overlayRecommendation():null;
-      const semanticKey=card?.action?JSON.stringify([session,snapshot.processId,snapshot.sessionIdentity,revision,card.action,card.actionKey]):"";
+      const semanticKey=overlayCardKey(card,snapshot);
       if(semanticKey!==overlayActionKey){
         overlayActionKey=semanticKey;
-        overlayAction=semanticKey?{id:"overlay-"+(++overlayActionSerial),action:card.action,key:card.actionKey}:null;
+        const issue=(action,key)=>semanticKey&&(action==="craft"||action==="stop")?{id:"overlay-"+(++overlayActionSerial),action,key}:null;
+        overlayAction=issue(card?.action,card?.actionKey);overlayRareAction=issue(card?.rareAction,card?.rareActionKey);
       }
       const message=card?{type:"recommendation-overlay",processId:snapshot.processId,timestamp:snapshot.timestamp,
-        title:card.title,detail:card.detail,percent:card.percent??null,action:card.action??null,actionId:overlayAction?.id??null}:{type:"recommendation-overlay"};
+        title:card.title,detail:card.detail,percent:card.percent??null,action:card.action??null,actionId:overlayAction?.id??null,rareAction:card.rareAction??null,rareActionId:overlayRareAction?.id??null}:{type:"recommendation-overlay"};
       const key=JSON.stringify(message);
       if(key===lastOverlayMessage)return;
       try{bridge.postMessage(message);lastOverlayMessage=key;}catch{}
     }
     function onOverlayAction(event){
       const message=event.data;
-      if(destroyed||message?.type!=="recommendation-overlay-action"||!overlayAction||message.actionId!==overlayAction.id||!connected()||state.snapshot.progression?.gameEnded===true)return;
-      const card=panel.overlayRecommendation(),action=overlayAction;
-      const currentKey=card?.action?JSON.stringify([session,state.snapshot.processId,state.snapshot.sessionIdentity,revision,card.action,card.actionKey]):"";
-      if(currentKey!==overlayActionKey)return;
-      overlayAction=null;overlayActionKey="";activeOverlayDispatchId=action.id;
+      const action=[overlayAction,overlayRareAction].find(item=>item&&item.id===message?.actionId);
+      if(destroyed||message?.type!=="recommendation-overlay-action"||!action||!connected()||state.snapshot.progression?.gameEnded===true)return;
+      if(overlayCardKey(panel.overlayRecommendation(),state.snapshot)!==overlayActionKey)return;
+      overlayAction=overlayRareAction=null;overlayActionKey="";activeOverlayDispatchId=action.id;
       try{panel.requestOverlayAction(action.action,action.key,action.id);}
       finally{activeOverlayDispatchId=null;publishOverlay();}
     }

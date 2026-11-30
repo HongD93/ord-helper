@@ -102,7 +102,7 @@ function create(options){
  const enabled=(target,scope)=>{const independent=scope==="reinforcement"&&reinforcementTargetFor(target?.rawcode)===target;return Boolean(target&&(scope!=="reinforcement"||independent)&&itemReady(target)&&conditionsReady(target)&&target.available!==false&&code(target.rawcode)&&text(target.recipeId)&&list(target.expectedSteps).length&&target.expectedSteps.length<=64&&target.resourcesReady!==false&&(independent||state.result?.targetDeck?.acquisitionPlan?.sharedChoiceFeasible!==false&&state.result?.targetDeck?.assessment?.compositionStatus!=="incomplete")&&state.connected&&state.craftAvailable&&!state.calculating&&!state.error&&!busy()&&typeof options.onCraftTarget==="function");};
  function request(target,goalRawcode,scope,actionOptions){
   if(destroyed||!enabled(target,scope)||(goalRawcode&&(target.rawcode!==goalRawcode||target.isWholeGoal===false)))return false;pending=true;localError="";render();
-  try{Promise.resolve(options.onCraftTarget(target.rawcode,goalRawcode,scope==="reinforcement"?"reinforcement":undefined,actionOptions)).catch(()=>{localError="조합하지 못했습니다.";}).finally(()=>{pending=false;render();});}
+  try{Promise.resolve(options.onCraftTarget(target.rawcode,goalRawcode,scope==="reinforcement"||scope==="step"?scope:undefined,actionOptions)).catch(()=>{localError="조합하지 못했습니다.";}).finally(()=>{pending=false;render();});}
   catch{pending=false;localError="조합하지 못했습니다.";render();}
   return true;
  }
@@ -184,6 +184,32 @@ function create(options){
  }
  function appendStop(head){if(state.craftRunning&&state.craftCanStop&&typeof options.onStopCraft==="function"){const stop=el("button","ord-na-action",state.craftStopRequested?"중지 요청 중":"중지");stop.type="button";stop.disabled=state.craftStopRequested===true;stop.setAttribute("aria-label","조합 중지");stop.addEventListener("click",()=>{if(stop.disabled||destroyed)return;try{Promise.resolve(options.onStopCraft()).catch(()=>{localError="중지 요청을 보내지 못했습니다.";render();});}catch{localError="중지 요청을 보내지 못했습니다.";render();}});head.append(stop);}}
  function appendCraftMessage(){const message=localError||text(state.craftMessage)||(busy()?"조합 중":"");if(message){const safe=message.length<=180&&!/[A-Za-z]:[\\/]|stacktrace|\bat \w+[.(]/i.test(message)?message:"조합 상태를 확인해 주세요.";const status=el("div","ord-na-status",safe);status.setAttribute("role","status");if(localError||state.craftTone==="error")status.dataset.tone="error";panel.append(status);}}
+ // 조합은 희귀 단위, 자동 조합은 한 번에 만든다. 단계 대상이 없는 결과는 다음 제작 하나를 자동 조합으로 쓴다.
+ function stepsOf(result){
+  const steps=result?.stepTargets;
+  if(steps&&typeof steps==="object")return {rare:steps.rare||null,once:steps.once||null,focusRawcode:steps.focusRawcode,scope:"step"};
+  const next=nextCraft(result);
+  return {rare:null,once:next||null,focusRawcode:next?.towardRawcode||next?.rawcode,scope:undefined};
+ }
+ function stepNote(target){
+  if(target?.available!==false)return cost(target);
+  if(target.reason==="missing_wood")return "목재 부족";
+  if(target.reason==="missing_gold")return "금화 부족";
+  return finite(target.percent)?"재료 "+Math.round(target.percent)+"%":"재료 부족";
+ }
+ function renderSteps(steps){
+  for(const [label,target,button] of [["다음 희귀",steps.rare,"조합"],["한 번에",steps.once,"자동 조합"]]){
+   if(!target||!code(target.rawcode))continue;
+   const row=el("div","ord-na-next"),name=el("button","ord-na-next-name",unitText(target,text(target.name)||"다음 유닛")),action=el("button","ord-na-action",button);
+   name.type=action.type="button";name.disabled=typeof options.onOpenUnit!=="function";action.disabled=!enabled(target);
+   name.setAttribute("aria-label",name.textContent+" 상세");action.setAttribute("aria-label",name.textContent+" "+button);
+   name.addEventListener("click",()=>{if(!destroyed&&!name.disabled)options.onOpenUnit(target.rawcode);});action.addEventListener("click",()=>request(target,undefined,"step"));
+   row.append(el("span","ord-na-next-label",label),name,el("span","ord-na-next-cost",stepNote(target)),action);panel.append(row);
+  }
+ }
+ function renderNext(next){
+  const row=el("div","ord-na-next"),name=el("button","ord-na-next-name",unitText(next,text(next.name)||"다음 유닛")),action=el("button","ord-na-action","조합");name.type=action.type="button";name.disabled=action.disabled=!enabled(next);name.setAttribute("aria-label",name.textContent+" 다음 제작");action.setAttribute("aria-label",name.textContent+" 다음 제작");name.addEventListener("click",()=>request(next));action.addEventListener("click",()=>request(next));row.append(el("span","ord-na-next-label","다음 제작"),name,el("span","ord-na-next-cost",cost(next)),action);panel.append(row);
+ }
  function renderEarlyStory(result){
   const materialOnly=result.earlyStory?.materialOnly===true;
   const storyRanking=result.earlyStory?.storyRanking===true;
@@ -199,7 +225,9 @@ function create(options){
    const referenceRank=storyRanking&&Number.isSafeInteger(candidate.storyRank)&&candidate.storyRank>0?"스토리 "+candidate.storyRank+"위":null;
    row.append(el("span","ord-na-unit-state",done?"보유":referenceRank||"대기"));grid.append(row);
   }
-  panel.append(grid);if(brulee)renderBrulee(brulee);appendCraftMessage();
+  panel.append(grid);
+  if(brulee)renderBrulee(brulee);else if(result.stepTargets)renderSteps(stepsOf(result));
+  appendCraftMessage();
  }
  function renderReinforcements(result){
   if(!result?.reinforcements||result.phase==="early_story"||result.mapCompatible===false)return;
@@ -355,7 +383,8 @@ function create(options){
   if(future.length){const names=future.map(item=>unitText(item,item.rawcode==="h04S"?"초월 쿠마":text(item.name)||"별도 재료")+" "+item.count);panel.append(el("div","ord-na-next-cost","별도 재료 · "+names.join(" · ")));}
   const next=nextCraft(result);
   if(brulee)renderBrulee(brulee);
-  else if(next){const row=el("div","ord-na-next"),name=el("button","ord-na-next-name",unitText(next,text(next.name)||"다음 유닛")),action=el("button","ord-na-action","조합");name.type=action.type="button";name.disabled=action.disabled=!enabled(next);name.setAttribute("aria-label",name.textContent+" 다음 제작");action.setAttribute("aria-label",name.textContent+" 다음 제작");name.addEventListener("click",()=>request(next));action.addEventListener("click",()=>request(next));row.append(el("span","ord-na-next-label","다음 제작"),name,el("span","ord-na-next-cost",cost(next)),action);panel.append(row);}
+  else if(result.stepTargets)renderSteps(stepsOf(result));
+  else if(next)renderNext(next);
   const opportunities=list(result.ownedOpportunities);
   if(opportunities.length){const details=el("details","ord-na-condition"),ul=el("ul");details.append(el("summary","","신비함 대안"));for(const item of opportunities){const candidate=alternatives.find(d=>list(item.templateIds).includes(d.id)&&d.mode===deck.mode)||alternatives.find(d=>list(item.templateIds).includes(d.id)),li=el("li"),button=el("button","ord-na-name",unitText(item,text(item.name)||"신비함"));button.type="button";button.disabled=!candidate||busy()||state.calculating;button.setAttribute("aria-label",button.textContent+" 활용 덱 비교");button.addEventListener("click",()=>{if(candidate&&!button.disabled)setSettings({preferredDeckId:candidate.id},{notify:true});});li.append(button,el("span",""," · "+(item.ownedResult>0?"보유 "+item.ownedResult:"재료 "+(item.ownedSource||0))+(item.ownedResult>0?"":item.automaticCraftSupported?"":" · 수동 조합")));ul.append(li);}details.append(ul);panel.append(details);}
   renderReinforcements(result);appendCraftMessage();
@@ -380,31 +409,32 @@ function create(options){
   if(blocked.length)return {title:"만들 수 있는 목표 덱 없음",detail:blocked.join(" · "),percent:null,action:null,actionKey:null};
   const brulee=bruleeAction(state.result);
   if(brulee&&!state.calculating)return {title:brulee.label,detail:[brulee.toward,brulee.steps,brulee.point].filter(Boolean).join(" · "),percent:null,action:null,actionKey:null};
-  const target=nextCraft(state.result);
+  const steps=stepsOf(state.result),target=steps.once;
   const goals=state.result?.phase==="early_story"?list(state.result.earlyStory?.candidates):list(state.result?.targetDeck?.goals);
-  // 초반 희귀 단계 조합(forRawcode)은 그 희귀 재료가 들어가는 첫 전설·히든 후보를 제목으로 보인다.
-  const goal=goals.find(candidate=>candidate.rawcode===(target?.forRawcode||target?.towardRawcode||target?.rawcode))||goals.find(candidate=>(candidate.owned||0)<(candidate.count||1));
+  const goal=goals.find(candidate=>candidate.rawcode===steps.focusRawcode)||goals.find(candidate=>(candidate.owned||0)<(candidate.count||1));
   const unit=goal||target;
   const name=unitText(unit,text(unit?.name)||"");
   if(!name)return null;
   const progress=goals.find(candidate=>candidate.rawcode===target?.rawcode)?.progress||goal?.progress;
   const percent=finite(progress?.percent)?Math.round(Math.max(0,Math.min(100,progress.percent))):null;
   const early=state.result.phase==="early_story"?state.result.earlyStory:null;
-  const purpose=early?.storyRanking===true&&Number.isSafeInteger(goal?.storyRank)?(typeof early.storyLabel==="string"&&early.storyLabel?early.storyLabel+" ":"")+"스토리 "+goal.storyRank+"위":
-   early?(early.materialOnly?"첫 전설·히든 · 재료 기준":"초반 스토리 준비"):"목표 덱 제작 순서";
-  const next=target&&target.rawcode!==unit?.rawcode?"다음 "+unitText(target,text(target.name)||""):null;
-  return {title:name+" 조합",detail:[purpose,next,cost(target)].filter(Boolean).join(" · "),percent,
-   action:enabled(target)?"craft":null,actionKey:target?JSON.stringify(target):null};
+  const purpose=early?.storyRanking===true&&Number.isSafeInteger(goal?.storyRank)?"스토리 "+goal.storyRank+"위":
+   early?(early.materialOnly?"첫 전설·히든 · 재료 기준":"초반 스토리 준비"):null;
+  const line=(label,step)=>step?[label+" "+(text(step.name)||unitText(step,"")),stepNote(step)].filter(Boolean).join(" "):null;
+  return {title:name+" 조합",detail:[line("조합",steps.rare),line("자동 조합",target),purpose].filter(Boolean).join(" · "),percent,
+   action:enabled(target)?"craft":null,actionKey:target?JSON.stringify(target):null,
+   rareAction:steps.rare?(enabled(steps.rare)?"craft":"wait"):null,rareActionKey:steps.rare?JSON.stringify(steps.rare):null};
  }
  function requestOverlayAction(action,actionKey,actionId){
   const current=overlayRecommendation();
-  if(!current||current.action!==action||current.actionKey!==actionKey)return false;
+  const steps=stepsOf(state.result),rare=current?.rareAction==="craft"&&action==="craft"&&current.rareActionKey===actionKey;
+  if(!current||!rare&&(current.action!==action||current.actionKey!==actionKey))return false;
   if(action==="stop"){
    try{Promise.resolve(options.onStopCraft()).catch(()=>{localError="중지 요청을 보내지 못했습니다.";render();});}
    catch{localError="중지 요청을 보내지 못했습니다.";render();}
    return true;
   }
-  return action==="craft"&&request(nextCraft(state.result),undefined,undefined,{overlayActionId:actionId});
+  return action==="craft"&&request(rare?steps.rare:steps.once,undefined,steps.scope,{overlayActionId:actionId});
  }
  render();return Object.freeze({update(value={}){if(destroyed)return;state={...state,...value};if(!state.connected)state.result=null;if(Object.hasOwn(value,"craftMessage"))localError="";render();},overlayRecommendation,requestOverlayAction,setSettings,getSettings:()=>({...settings}),setExpanded(){},destroy(){destroyed=true;panel.remove();}});
 }

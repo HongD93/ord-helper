@@ -45,6 +45,11 @@ if ($LASTEXITCODE -ne 0) { throw "먼저 얻어야 하는 재료 검사 실패`n
 $materialResult = $materialOutput | ConvertFrom-Json
 if ($materialResult.passed -ne $materialResult.total -or $materialResult.total -lt 1) { throw '먼저 얻어야 하는 재료 검사 결과 불일치' }
 
+$stepCraftOutput = & node (Join-Path $root 'source/ord-unit-probe/recommendation/step-craft.test.js') | Out-String
+if ($LASTEXITCODE -ne 0) { throw "조합 단계 검사 실패`n$stepCraftOutput" }
+$stepCraftResult = $stepCraftOutput | ConvertFrom-Json
+if ($stepCraftResult.passed -ne $stepCraftResult.total -or $stepCraftResult.total -lt 1) { throw '조합 단계 검사 결과 불일치' }
+
 [pscustomobject]@{
     status = 'passed'
     projectBuilds = 2
@@ -55,6 +60,7 @@ if ($materialResult.passed -ne $materialResult.total -or $materialResult.total -
     randomUnitRegressionChecks = $randomModuleChecks
     roleAdvisorChecks = $roleResult.passed
     ownedMaterialChecks = $materialResult.passed
+    stepCraftChecks = $stepCraftResult.passed
     runtimeDataRequired = $false
     gameInputSent = $false
 } | ConvertTo-Json
