@@ -40,6 +40,11 @@ if ($LASTEXITCODE -ne 0) { throw "역할 추천 검사 실패`n$roleOutput" }
 $roleResult = $roleOutput | ConvertFrom-Json
 if ($roleResult.passed -ne $roleResult.total -or $roleResult.total -lt 1) { throw '역할 추천 검사 결과 불일치' }
 
+$materialOutput = & node (Join-Path $root 'source/ord-unit-probe/recommendation/owned-materials.test.js') | Out-String
+if ($LASTEXITCODE -ne 0) { throw "먼저 얻어야 하는 재료 검사 실패`n$materialOutput" }
+$materialResult = $materialOutput | ConvertFrom-Json
+if ($materialResult.passed -ne $materialResult.total -or $materialResult.total -lt 1) { throw '먼저 얻어야 하는 재료 검사 결과 불일치' }
+
 [pscustomobject]@{
     status = 'passed'
     projectBuilds = 2
@@ -49,6 +54,7 @@ if ($roleResult.passed -ne $roleResult.total -or $roleResult.total -lt 1) { thro
     mapVersionRecommendationChecks = 'passed'
     randomUnitRegressionChecks = $randomModuleChecks
     roleAdvisorChecks = $roleResult.passed
+    ownedMaterialChecks = $materialResult.passed
     runtimeDataRequired = $false
     gameInputSent = $false
 } | ConvertTo-Json

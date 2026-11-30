@@ -11,21 +11,78 @@
   const unique=xs=>Array.from(new Set(xs.filter(Boolean)));
   const rareRayleigh="h05X";
   const classic2331Hash="20ce1b0918e56d18ad02a11a6dddf05298d6478037721f20a29702d4cd7b145d";
-  // 2.331[C]에서 레일리를 소모하는 생산 경로. 상위 결과부터 실제 보유량을 차감한다.
-  const rayleighPaths=[
-    ["H0B5","h03A"],["h049","h03A"],["h05C","h047"],["h09W","h07L"],
-    ["h03A",rareRayleigh],["h08S",rareRayleigh],["h07L",rareRayleigh],
-    ["h047",rareRayleigh],["h067",rareRayleigh]
-  ];
-  function rayleighAvailable(goals,stock,protectedCounts){
-    const required=new Map();
-    for(const goal of goals)required.set(goal.rawcode,Math.max(required.get(goal.rawcode)||0,goal.count||1));
-    const protectedStock=countsOf(protectedCounts);
-    for(const [result,ingredient] of rayleighPaths){
-      const missing=Math.max(0,(required.get(result)||0)-(stock.get(result)||0));
-      if(missing)required.set(ingredient,Math.max(required.get(ingredient)||0,protectedStock.get(ingredient)||0)+missing);
+  // 2.331[C]에서 조합으로 만들 수 없어 먼저 얻어야 하는 재료(희귀 레일리·고대의 배·해적선·랜덤전용·행운의 토큰·세라핌·아이템 등)를 조합식에서 찾아,
+  // 지금 가진 것만으로 목표를 채울 수 있는지 본다(사용자 지정: 그런 재료가 필요한 유닛은 가졌을 때만 추천한다).
+  // 흔함은 뽑기와 선택 위습으로, 좀비(h00H)는 압살롬 도박으로 언제든 이어지므로 따지지 않는다.
+  // 초월 쿠마(h04S)는 10번째 스토리가 모두에게 주는 초월 위습(e01A) 하나로 고른다. 위습을 가졌거나 아직 받기 전이면 만들 수 있다고 본다.
+  const transcendenceMaterial="h04S",transcendenceWisp="e01A",transcendenceRewardStory=10,seraphimMaterial="h0AN";
+  function createOwnedMaterials(catalog){
+    const known=new Map((catalog.units||[]).map(unit=>[unit.rawcode,unit])),seraphims=Array.from(known.values()).filter(unit=>unit.tier==="세라핌").map(unit=>unit.rawcode);
+    const typeOf=item=>String(item?.type).toUpperCase(),amount=item=>Math.max(1,Math.floor(Number(item?.count)||1));
+    // 그린블러드(GREN)와 특수 조건(SPEC)은 도우미가 보유를 읽지 못하므로 그 조합식은 새로 만드는 길로 보지 않는다.
+    const routes=new Map();
+    for(const recipe of catalog.recipes||[]){
+      if(!Graph.isProductionRecipe(recipe)||(recipe.ingredients||[]).some(item=>["GREN","SPEC"].includes(typeOf(item))))continue;
+      if(!routes.has(recipe.resultUnitRawcode))routes.set(recipe.resultUnitRawcode,[]);
+      routes.get(recipe.resultUnitRawcode).push((recipe.ingredients||[]).filter(item=>["UNIT","ITEM","CHCT","SKPT","RMAX","NIKA"].includes(typeOf(item))));
     }
-    return (required.get(rareRayleigh)||0)<=(stock.get(rareRayleigh)||0);
+    const choices=item=>item.rawcode===seraphimMaterial?seraphims:Array.isArray(item.acceptedRawcodes)&&item.acceptedRawcodes.length?item.acceptedRawcodes:[item.rawcode];
+    const limitedMemo=new Map();
+    function limited(code){
+      if(limitedMemo.has(code))return limitedMemo.get(code);
+      limitedMemo.set(code,false);
+      const ways=routes.get(code);
+      const value=ways?ways.some(way=>way.some(item=>typeOf(item)!=="UNIT"||item.rawcode===seraphimMaterial||choices(item).some(limited))):code!=="h00H"&&known.get(code)?.tier!=="흔함";
+      limitedMemo.set(code,value);return value;
+    }
+    const copy=state=>({...state,free:new Map(state.free),items:new Map(state.items),counters:{...state.counters}});
+    function make(way,state,depth){
+      const next=copy(state);
+      for(const item of way){
+        const type=typeOf(item),need=amount(item);
+        if(type==="ITEM"){if((next.items.get(item.rawcode)||0)<need)return null;next.items.set(item.rawcode,next.items.get(item.rawcode)-need);continue;}
+        // 변화 횟수·특성 포인트·니카 강화·조합 마감 라운드는 읽은 값이 모자랄 때만 막는다(읽지 못하면 막지 않는다).
+        if(type==="CHCT"||type==="SKPT"){if(next.counters[type]!==null){if(next.counters[type]<need)return null;next.counters[type]-=need;}continue;}
+        if(type==="RMAX"){if(next.round!==null&&next.round>need)return null;continue;}
+        if(type==="NIKA"){if(next.nikaReady===false)return null;continue;}
+        const options=choices(item);
+        if(options.length===1){if(!take(options[0],need,next,depth+1))return null;continue;}
+        for(let index=0;index<need;index+=1){
+          const ordered=options.slice().sort((left,right)=>(next.free.get(right)||0)-(next.free.get(left)||0));
+          const done=ordered.map(code=>{const trial=copy(next);return take(code,1,trial,depth+1)?trial:null;}).find(Boolean);
+          if(!done)return null;
+          Object.assign(next,done);
+        }
+      }
+      return next;
+    }
+    function take(code,count,state,depth){
+      const owned=Math.min(count,state.free.get(code)||0);
+      if(owned){state.free.set(code,state.free.get(code)-owned);count-=owned;}
+      if(!count||!limited(code))return true;
+      if(code===transcendenceMaterial){if(state.transcendence<count)return false;state.transcendence-=count;return true;}
+      const ways=routes.get(code);
+      if(!ways||depth>24)return false;
+      for(;count>0;count-=1){
+        const done=ways.map(way=>make(way,state,depth)).find(Boolean);
+        if(!done)return false;
+        Object.assign(state,done);
+      }
+      return true;
+    }
+    // context: items(확인된 아이템 수), special(정규화한 조합 조건 값, 모르면 null), storyIndex(현재 스토리 번호, 모르면 null)
+    return function available(goals,stock,protectedCounts,context){
+      const desired=new Map();for(const goal of goals||[])if(goal?.rawcode)desired.set(goal.rawcode,Math.max(desired.get(goal.rawcode)||0,goal.count||1));
+      // 목표로 남길 유닛과 보호한 유닛은 재료로 쓰지 않는다.
+      const locked=countsOf(protectedCounts),free=new Map();
+      for(const [code,count] of stock)free.set(code,Math.max(0,count-Math.max(desired.get(code)||0,locked.get(code)||0)));
+      const rewardAhead=!Number.isSafeInteger(context?.storyIndex)||context.storyIndex<=transcendenceRewardStory;
+      const special=context?.special||{},value=number=>Number.isSafeInteger(number)?number:null;
+      const state={free,items:new Map(Object.entries(context?.items||{})),counters:{CHCT:value(special.transformationCount),SKPT:value(special.skillPoints)},round:value(special.round),
+        nikaReady:special.nikaEnhancement?.status==="confirmed"?special.nikaEnhancement.stage===1:null,transcendence:(stock.get(transcendenceWisp)||0)+(rewardAhead?1:0)};
+      for(const [code,count] of desired){const missing=count-(stock.get(code)||0);if(missing>0&&!take(code,missing,state,0))return false;}
+      return true;
+    };
   }
   const countsOf=x=>new Map(Array.from(x instanceof Map?x.entries():Array.isArray(x)?x.map(u=>[u.rawcode,u.count]):Object.entries(x||{}),([k,v])=>[k,finite(v)?Math.max(0,Math.floor(v)):0]));
   const dict=x=>Object.fromEntries(Array.from(x).filter(([,v])=>v>0));
@@ -89,27 +146,10 @@
     const graph={...baseGraph};for(const method of ["analyze","plan","planDeck"])if(typeof baseGraph[method]==="function")graph[method]=(...args)=>(includeMysteriousDecks?baseGraph:ordinaryGraph)[method](...args);
     const brulee=Brulee?.create(catalog,options.bruleeCopy,{recipeGraph:graph});
     const mysteryRows=rows=>(rows||[]).some(row=>[typeof row==="string"?row:row?.rawcode,...(Array.isArray(row?.candidateRawcodes)?row.candidateRawcodes:[])].some(mysterious));
-    // 2.331 신비 유닛은 조합식에 들어가는 랜덤전용 유닛을 이미 가졌을 때만 추천한다(예: 요츠바 없이 타츠마키를 추천하지 않는다).
-    // 랜덤전용 재료가 없는 다른 조합식(타츠마키의 아이템 조합 등)은 이 판단에 쓰지 않는다. 역할 추천·보강·기록 덱이 같은 확인을 쓴다.
-    const randomOnlyUnits=new Set((catalog.tiers||[]).filter(tier=>String(tier.label||tier.id)==="랜덤전용").flatMap(tier=>tier.unitRawcodes||[]));
-    const mysteryRandomNeeds=new Map();
-    for(const recipe of catalog.recipes||[]){
-      if(!mysterious(recipe.resultUnitRawcode))continue;
-      const needs=(recipe.ingredients||[]).filter(item=>String(item?.type).toUpperCase()==="UNIT"&&randomOnlyUnits.has(item.rawcode)).map(item=>({rawcode:item.rawcode,count:Math.max(1,Number(item.count)||1)}));
-      if(needs.length){if(!mysteryRandomNeeds.has(recipe.resultUnitRawcode))mysteryRandomNeeds.set(recipe.resultUnitRawcode,[]);mysteryRandomNeeds.get(recipe.resultUnitRawcode).push(needs);}
-    }
-    function mysteryRandomAvailable(goals,stock){
-      const used=new Map();
-      for(const goal of goals||[]){
-        const code=goal?.rawcode;if(!mysterious(code))continue;
-        const missing=Math.max(0,(goal.count||1)-(stock.get(code)||0));if(!missing)continue;
-        const route=(mysteryRandomNeeds.get(code)||[]).find(needs=>needs.every(need=>(stock.get(need.rawcode)||0)-(used.get(need.rawcode)||0)>=need.count*missing));
-        if(!route)return false;
-        for(const need of route)used.set(need.rawcode,(used.get(need.rawcode)||0)+need.count*missing);
-      }
-      return true;
-    }
-    const requiredOwnedMaterialsAvailable=catalog.map?.sha256===classic2331Hash?(goals,stock,protectedCounts)=>rayleighAvailable(goals,stock,protectedCounts)&&mysteryRandomAvailable(goals,stock):null;
+    // 역할 추천·보강·초반 추천·브륄레 복사가 같은 확인을 쓴다. 아이템·조합 조건 값·스토리는 추천을 계산할 때마다 현재 값으로 바꾼다.
+    let ownedMaterialContext={items:{},special:null,storyIndex:null};
+    const ownedMaterials=catalog.map?.sha256===classic2331Hash?createOwnedMaterials(catalog):null;
+    const requiredOwnedMaterialsAvailable=ownedMaterials?(goals,stock,protectedCounts)=>ownedMaterials(goals,stock,protectedCounts,ownedMaterialContext):null;
     const handFitAdvisor=options.handFitRecommendations===true&&HandFit?HandFit.create(catalog,{recipeGraph:graph}):null;
     const earlyStoryAdvisor=options.earlyStoryRecommendations===true&&EarlyStory?EarlyStory.create(catalog,combat,options.storyRankings,{recipeGraph:graph,materialOnly:compositionOnly}):null;
     let earlyStorySnapshot=null,earlyStoryAdvancedSeen=false;
@@ -193,7 +233,7 @@
         const unit=units.get(code);
         if(!roleAdvisor.unit(code)||unit?.playable!==true||unit.isSummon===true||excludedSummons.has(code)||!includeMysteriousDecks&&mysterious(code))continue;
         if(!((inventory.get(code)||0)>0)&&(!producible(code)||needsUnforecastable(code)))continue;
-        // 보유해야만 만들 수 있는 재료(2.331 희귀 레일리 등)가 없는 후보는 뺀다(초반 스토리 추천과 같은 확인).
+        // 먼저 얻어야 하는 재료(레일리·고대의 배·해적선·토큰·아이템 등)가 없는 후보는 뺀다(초반 스토리 추천과 같은 확인).
         if(requiredOwnedMaterialsAvailable?.([{rawcode:code,count:1}],inventory,settings.protectedCounts)===false)continue;
         const cost=roleRemainingCost(code,inventory);if(cost!==null)candidates.push({rawcode:code,cost});
       }
@@ -1131,6 +1171,7 @@
       if(mysteriousPreferenceChanged){resolved.clear();goalContexts.clear();earlyStorySnapshot=null;budgetPlanner=null;selectedId=null;lastSelectedTemplate=null;suppressedPreferredId=null;}
       lastIncludeMysteriousDecks=includeMysteriousDecks;
       settings={...settings,kingPathMode,includeKingPathDecks,includeMysteriousDecks,includeQuattroMission,recipeConditions:{...(settings.recipeConditions||{}),special:Graph.normalizeRecipeSpecial(settings.recipeConditions?.special,settings.localPlayer,hash)}};
+      ownedMaterialContext={items:settings.items?.status==="confirmed"?settings.items.counts||{}:{},special:settings.recipeConditions.special||null,storyIndex:settings.storyIndex??null};
       progressCache=new Map();releasedOwnIntermediateRawcodes=[];
       feasibilityPlanner=null;feasibilityDeadline=started+(settings.maxMilliseconds||900);randomRoutes.clear();
       activeRewardBudget=RewardBudget?.normalize(settings.rewardBudget,{mapHash:hash,localPlayer:settings.localPlayer})||{status:"unknown"};
@@ -1527,7 +1568,7 @@
     }
     return {recommend};
   }
-  return {create,classifyTranscendence,recommendationGroupKey,deduplicateAlternatives,normalizeKingPathMode};
+  return {create,createOwnedMaterials,classifyTranscendence,recommendationGroupKey,deduplicateAlternatives,normalizeKingPathMode};
 });
 
 
